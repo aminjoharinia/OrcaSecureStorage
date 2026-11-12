@@ -2,11 +2,11 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
-import 'package:get/utils.dart';
 import 'package:webcrypto/webcrypto.dart' show fillRandomBytes;
 
 import 'codec.dart';
 import 'durability.dart';
+import 'log.dart';
 import 'sdk/flutter.dart' if (dart.library.ui) 'sdk/dart.dart';
 import 'storage/html.dart' if (dart.library.io) 'storage/io.dart';
 import 'value.dart';
@@ -305,8 +305,7 @@ class OrcaSecureStorage {
   //^ only when it starts. (Clearing it when the save was queued let each
   //^ awaited write queue its own save; a 10,000-write loop left thousands of
   //^ empty saves that then ran back to back, freezing the UI for ~200 ms.)
-  //^ Saves run one at a time; a save never throws into the queue (GetQueue
-  //^ only catches Exception, and an Error would stop it for good). Errors
+  //^ Saves run one at a time. A save never throws into the queue: errors
   //^ are logged and kept for [flush].
   Future<void> _tryFlush() async {
     if (_saveScheduled) return;
@@ -320,14 +319,16 @@ class OrcaSecureStorage {
     try {
       await _concrete.flush();
     } catch (e, s) {
-      Get.log('OrcaSecureStorage: saving failed ($e)', isError: true);
+      logError('saving failed ($e)');
       _saveError ??= (e, s);
     }
   }
 
   late StorageImpl _concrete;
 
-  GetQueue queue = GetQueue();
+  /// Runs saves one at a time. `await queue.add(() async {})` waits for
+  /// the saves queued so far.
+  SaveQueue queue = SaveQueue();
 
   /// listenable of container. Decodes every value not read yet first (on
   /// files, values are decoded when first read), since the map is handed
@@ -345,6 +346,38 @@ class OrcaSecureStorage {
   AesCtr? algorithm;
   @Deprecated('Not set any more; storage uses AES-256-GCM.')
   SecretKey? secretKey;
+}
+
+/// Runs jobs one at a time, in the order added. When the queue is idle, an
+/// added job starts at once. A job that throws (an `Error` too) fails only
+/// its own future; the jobs after it still run.
+class SaveQueue {
+  final List<(Completer<dynamic>, FutureOr<dynamic> Function())> _jobs = [];
+  bool _active = false;
+
+  Future<T> add<T>(FutureOr<T> Function() job) {
+    final completer = Completer<T>();
+    _jobs.add((completer, job));
+    _next();
+    return completer.future;
+  }
+
+  /// Drops the jobs that have not started yet; their futures never complete.
+  /// The job running now finishes.
+  void cancelAllJobs() => _jobs.clear();
+
+  Future<void> _next() async {
+    if (_active || _jobs.isEmpty) return;
+    _active = true;
+    final (completer, job) = _jobs.removeAt(0);
+    try {
+      completer.complete(await job());
+    } catch (e, s) {
+      completer.completeError(e, s);
+    }
+    _active = false;
+    _next();
+  }
 }
 
 class Microtask {

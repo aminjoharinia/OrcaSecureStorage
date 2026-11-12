@@ -1,11 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/widgets.dart' show AppLifecycleListener;
-import 'package:get/get.dart';
 import 'package:web/web.dart' as web;
 import 'package:orca_secure_storage/orca_secure_storage.dart';
 
 import '../codec.dart';
+import '../log.dart';
 
 class StorageImpl {
   StorageImpl(this.fileName, [this.path]);
@@ -189,7 +189,7 @@ class StorageImpl {
       }
     } catch (e) {
       // Keep the unreadable value instead of destroying it, then start empty.
-      Get.log('Can not read box $fileName ($e)', isError: true);
+      logError('Can not read box $fileName ($e)');
       if (legacyKey == fileName) {
         localStorage.setItem('$fileName.rejected', dataValue);
       }

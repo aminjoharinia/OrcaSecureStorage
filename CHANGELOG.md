@@ -1,3 +1,9 @@
+## [2.5.0]
+- **No longer depends on GetX (`get`).** The package used only three small pieces of it, now replaced with plain Dart and Flutter: change notifications (`ValueStorage`), the save queue and error logging. Apps no longer get `get` through this package, and an app using a different version of `get` (or none) no longer conflicts with it. Apps that use GetX themselves keep their own `get` dependency; nothing changes for them.
+- **API changes, for code that used these directly:** `listenable` returns a `ValueStorage` that no longer extends GetX's `Value`. It keeps `value`, `changes`, `addListener` (returns a remover), `removeListener`, `refresh`, `update` and `dispose`, and is a Flutter `ValueListenable`, so `ValueListenableBuilder` works with it. The `queue` field is a `SaveQueue` instead of a `GetQueue`, with the same `add` and `cancelAllJobs`; unlike `GetQueue`, a job that throws an `Error` no longer stops the queue. `read`, `write`, `listen`, `listenKey` and the rest are unchanged.
+- Errors are logged through `dart:developer` under the name `OrcaSecureStorage` instead of `GETX`.
+- Same file format as 2.4.x: containers written by 2.4.2 open unchanged, and the other way round.
+
 ## [2.4.2]
 - README: screenshot of the Orca Benchmark app in "Comparison with other storages". Docs only; same code as 2.4.1.
 

@@ -4,11 +4,11 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:flutter/widgets.dart' show AppLifecycleListener;
-import 'package:get/get.dart';
 import 'package:orca_secure_storage/orca_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../codec.dart';
+import '../log.dart';
 import 'io_worker.dart';
 
 class StorageImpl {
@@ -172,7 +172,7 @@ class StorageImpl {
     final result = await ready.future;
     _worker = result.port;
     for (final warning in result.warnings) {
-      Get.log(warning, isError: true);
+      logError(warning);
     }
 
     _watchLifecycle();
@@ -206,7 +206,7 @@ class StorageImpl {
     final id = _nextId++;
     final done = Completer<void>();
     _pending[id] = done;
-    done.future.catchError((Object e) => Get.log('$e', isError: true));
+    done.future.catchError((Object e) => logError('$e'));
     worker.send(CompactRequest(id));
   }
 
@@ -287,7 +287,7 @@ class StorageImpl {
       path ?? (await getApplicationDocumentsDirectory()).path;
 
   File _file(String dir, String extension, [String? name]) {
-    final separator = GetPlatform.isWindows ? '\\' : '/';
+    final separator = Platform.isWindows ? '\\' : '/';
     return File('$dir$separator${name ?? fileName}$extension');
   }
 

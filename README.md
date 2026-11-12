@@ -28,7 +28,7 @@ dependencies:
   orca_secure_storage:
     git:
       url: https://github.com/aminjoharinia/OrcaSecureStorage.git
-      ref: v2.4.2
+      ref: v2.5.0
 ```
 ### Install it
 
@@ -433,6 +433,9 @@ disposeListen = box.listen((){
 ```dart
 disposeListen?.call();
 ```
+`box.listenable` is a `ValueListenable` of the whole map, so it also works
+with Flutter's `ValueListenableBuilder`.
+
 #### To listen changes on key you can use `listenKey`:
 
 ```dart
