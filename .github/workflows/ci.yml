@@ -6,6 +6,8 @@ on:
   pull_request:
   workflow_dispatch:
 
+# No caches: every job downloads Flutter and packages afresh.
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -14,11 +16,10 @@ jobs:
   analyze:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-          cache: true
       - run: flutter pub get
       # benchmark/, benchmarkapp/ and example/ are separate packages.
       - run: flutter analyze lib test
@@ -36,12 +37,12 @@ jobs:
           - os: ubuntu-latest
             flutter: 3.38.x
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: ${{ matrix.flutter == 'stable' && '' || matrix.flutter }}
-          cache: true
+          # Empty means the latest release on the channel.
+          flutter-version: ${{ matrix.flutter != 'stable' && matrix.flutter || '' }}
       - run: flutter pub get
       - run: flutter test
 
@@ -53,10 +54,9 @@ jobs:
       matrix:
         compiler: [js, wasm]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-          cache: true
       - run: flutter pub get
       - run: flutter test --platform chrome ${{ matrix.compiler == 'wasm' && '--wasm' || '' }} test/web_storage_test.dart
