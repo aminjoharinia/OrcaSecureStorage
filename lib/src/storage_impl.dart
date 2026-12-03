@@ -6,6 +6,7 @@ import 'package:webcrypto/webcrypto.dart' show fillRandomBytes;
 
 import 'codec.dart';
 import 'durability.dart';
+import 'exceptions.dart';
 import 'log.dart';
 import 'sdk/flutter.dart' if (dart.library.ui) 'sdk/dart.dart';
 import 'storage/html.dart' if (dart.library.io) 'storage/io.dart';
@@ -103,14 +104,20 @@ class OrcaSecureStorage {
     initStorage = Future<bool>(() async {
       // The 1.x key is derived from the password by the codec, in the
       // background isolate, and only when a 1.x file is actually read.
-      await _init(StorageCodecConfig(
-        password: password,
-        keyBytes: encryptionKey == null ? null : List<int>.of(encryptionKey),
-        migrateUnencrypted: migrateUnencrypted,
-        nonceField: kNonce,
-        macField: kMac,
-        cipherTextField: kCipherText,
-      ));
+      try {
+        await _init(StorageCodecConfig(
+          password: password,
+          keyBytes: encryptionKey == null ? null : List<int>.of(encryptionKey),
+          migrateUnencrypted: migrateUnencrypted,
+          nonceField: kNonce,
+          macField: kMac,
+          cipherTextField: kCipherText,
+        ));
+      } on LegacyPasswordRequiredException {
+        // Not opened: let a later init (with the password) open it afresh.
+        if (identical(_sync[key], this)) _sync.remove(key);
+        rethrow;
+      }
       return true;
     });
   }
@@ -138,7 +145,10 @@ class OrcaSecureStorage {
   /// (an app released with get_secure_storage 1.x), keep passing both.
   ///
   /// Files from 1.x are detected and rewritten in the current format when
-  /// opened. When encrypted, a file that is not encrypted is rejected
+  /// opened. If the container has no current file and its 1.x file is
+  /// encrypted but no [password] was given, this throws a
+  /// [LegacyPasswordRequiredException] and writes nothing, so the 1.x file
+  /// can still be converted by a later call with the password. When encrypted, a file that is not encrypted is rejected
   /// (kept aside as `<container>.oss.rejected`) unless [migrateUnencrypted] is
   /// true, in which case it is loaded and encrypted.
   ///

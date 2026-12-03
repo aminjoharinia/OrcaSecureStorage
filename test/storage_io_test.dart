@@ -262,6 +262,59 @@ void main() {
     expect(bytes('v1k.oss')[5], 2);
   });
 
+  test('1.x file with a key but no password: init throws and writes nothing', () async {
+    final key = OrcaSecureStorage.generateKey();
+    final legacy = await encodeLegacyDocument(
+        await legacyKey(_password), json.encode({'v': 'kept'}));
+    file('v1nopw.gs').writeAsStringSync(legacy);
+    file('v1nopw.bak').writeAsStringSync(legacy);
+
+    await expectLater(
+        OrcaSecureStorage.init(container: 'v1nopw', encryptionKey: key),
+        throwsA(isA<LegacyPasswordRequiredException>()
+            .having((e) => e.container, 'container', 'v1nopw')
+            .having((e) => e.file, 'file', endsWith('v1nopw.gs'))));
+    for (final ext in ['.oss', '.ossbak', '.osslog']) {
+      expect(file('v1nopw$ext').existsSync(), isFalse, reason: '$ext written');
+    }
+    expect(file('v1nopw.gs').readAsStringSync(), legacy);
+    expect(file('v1nopw.bak').readAsStringSync(), legacy);
+
+    // Not left open: the same container opens with the password and converts.
+    await OrcaSecureStorage.init(container: 'v1nopw', password: _password, encryptionKey: key);
+    expect(OrcaSecureStorage(container: 'v1nopw').read('v'), 'kept');
+    expect(bytes('v1nopw.oss')[5], 2);
+  });
+
+  test('1.x file without password or key: init throws and writes nothing', () async {
+    final legacy = await encodeLegacyDocument(
+        await legacyKey(_password), json.encode({'v': 1}));
+    file('v1none.gs').writeAsStringSync(legacy);
+    await expectLater(OrcaSecureStorage.init(container: 'v1none'),
+        throwsA(isA<LegacyPasswordRequiredException>()));
+    expect(file('v1none.oss').existsSync(), isFalse);
+    expect(file('v1none.gs').readAsStringSync(), legacy);
+
+    // deleteContainer discards the 1.x data on purpose; then it opens empty.
+    await OrcaSecureStorage.deleteContainer('v1none');
+    await OrcaSecureStorage.init(container: 'v1none');
+    expect(OrcaSecureStorage(container: 'v1none').getKeys<Iterable<String>>(), isEmpty);
+  });
+
+  test('a current file wins over a 1.x file even without the password', () async {
+    final key = OrcaSecureStorage.generateKey();
+    await OrcaSecureStorage.init(container: 'v1cur', encryptionKey: key);
+    final box = OrcaSecureStorage(container: 'v1cur');
+    box.write('new', true);
+    await box.flush();
+    file('v1cur.gs').writeAsStringSync(await encodeLegacyDocument(
+        await legacyKey(_password), json.encode({'old': true})));
+    copyContainer('v1cur', 'v1cur_r');
+    file('v1cur.gs').copySync('${dir.path}/v1cur_r.gs');
+    await OrcaSecureStorage.init(container: 'v1cur_r', encryptionKey: key);
+    expect(OrcaSecureStorage(container: 'v1cur_r').read('new'), true);
+  });
+
   test('flush() waits until writes are saved', () async {
     await OrcaSecureStorage.init(container: 'fl', password: _password);
     final box = OrcaSecureStorage(container: 'fl');

@@ -5,6 +5,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:orca_secure_storage/orca_secure_storage.dart';
+import 'package:orca_secure_storage/src/codec.dart';
 import 'package:web/web.dart' as web;
 
 // flutter test --platform chrome test/web_storage_test.dart
@@ -70,6 +71,26 @@ void main() {
     web.window.localStorage.setItem('reopen_copy', copy);
     await OrcaSecureStorage.init(container: 'reopen_copy', password: 'pw');
     expect(OrcaSecureStorage(container: 'reopen_copy').read('a'), {'x': 1});
+  });
+
+  test('1.x value with a key but no password: init throws and writes nothing', () async {
+    final ls = web.window.localStorage;
+    for (final k in ['v1web', 'v1web.gs', 'v1web.rejected']) {
+      ls.removeItem(k);
+    }
+    final legacy = await encodeLegacyDocument(
+        await deriveLegacyKey('pw'), json.encode({'v': 'kept'}));
+    ls.setItem('v1web', legacy);
+    final key = OrcaSecureStorage.generateKey();
+
+    await expectLater(OrcaSecureStorage.init(container: 'v1web', encryptionKey: key),
+        throwsA(isA<LegacyPasswordRequiredException>()));
+    expect(ls.getItem('v1web'), legacy);
+    expect(ls.getItem('v1web.rejected'), isNull);
+
+    await OrcaSecureStorage.init(container: 'v1web', password: 'pw', encryptionKey: key);
+    expect(OrcaSecureStorage(container: 'v1web').read('v'), 'kept');
+    expect(ls.getItem('v1web.gs'), legacy);
   });
 
   test('hasContainer and deleteContainer use localStorage', () async {

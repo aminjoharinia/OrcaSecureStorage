@@ -59,6 +59,13 @@ class StorageRejectedException implements Exception {
   String toString() => 'StorageRejectedException: $message';
 }
 
+/// A 1.x encrypted file was found but no password was given, so the 1.x key
+/// cannot be derived. Unlike other rejections, the container must not start
+/// empty: its first save would hide the 1.x file for good.
+class LegacyPasswordMissing extends StorageRejectedException {
+  LegacyPasswordMissing() : super('1.x encrypted file; pass the password to read it');
+}
+
 /// The plaintext of a decoded file and whether the file should be rewritten
 /// in the current format (it was 1.x, or its encryption differs from config).
 class DecodedDocument {
@@ -490,9 +497,7 @@ class StorageCodec {
     }
 
     final key = await _legacyKey();
-    if (key == null) {
-      throw StorageRejectedException('1.x encrypted file; pass the password to read it');
-    }
+    if (key == null) throw LegacyPasswordMissing();
     final nonce = payload[config.nonceField];
     final mac = payload[config.macField];
     final cipherText = payload[config.cipherTextField];

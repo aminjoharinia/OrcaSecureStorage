@@ -145,7 +145,13 @@ class StorageImpl {
     }
     subject.value = initialData ?? <String, dynamic>{};
     if (await _exists()) {
-      await _readFromStorage();
+      try {
+        await _readFromStorage();
+      } on LegacyPasswordRequiredException {
+        _lifecycle?.dispose();
+        _lifecycle = null;
+        rethrow;
+      }
     } else {
       await _writeToStorage(subject.value ?? {});
     }
@@ -215,6 +221,10 @@ class StorageImpl {
         }
         await _writeToStorage(subject.value!);
       }
+    } on LegacyPasswordMissing {
+      // A 1.x value that only the password can read: write nothing, so a
+      // later open with the password still converts it.
+      throw LegacyPasswordRequiredException(fileName, legacyKey);
     } catch (e) {
       // Keep the unreadable value instead of destroying it, then start empty.
       logError('Can not read box $fileName ($e)');

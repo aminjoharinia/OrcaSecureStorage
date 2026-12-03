@@ -72,8 +72,13 @@ class WorkerInit {
 
 /// First message from the worker.
 class WorkerReady {
-  WorkerReady(this.port, this.hasData, this.warnings);
+  WorkerReady(this.port, this.hasData, this.warnings, [this.legacyPasswordRequired]);
   final SendPort port;
+
+  /// The 1.x file that could not be read because no password was given, when
+  /// that left the container without data. The worker then writes nothing
+  /// and stops, and the container is not opened.
+  final String? legacyPasswordRequired;
 
   /// Whether a stored container was found. Its contents follow as a
   /// [LoadedData] message; false when there is no file yet.
@@ -150,7 +155,13 @@ Future<void> storageWorkerMain(WorkerInit init) async {
     warnings.add('Could not load ${init.mainPath}: $e');
     document = '{}';
   }
-  init.replyTo.send(WorkerReady(port.sendPort, document != null, warnings));
+  final needsPassword = document == null ? worker.legacyPasswordMissing : null;
+  init.replyTo.send(WorkerReady(port.sendPort, document != null, warnings, needsPassword));
+  if (needsPassword != null) {
+    // Nothing was written; stop without creating any file.
+    port.close();
+    return;
+  }
   if (document != null) {
     // The worker itself only keeps each key's JSON text; a helper cuts the
     // document into the same texts for the UI isolate.
@@ -202,6 +213,10 @@ class _Worker {
   int _snapshotBytes = 0;
   Timer? _idle;
   bool _compactAfterLoad = false;
+
+  /// A 1.x file found while converting that needs the password, which was
+  /// not given ([LegacyPasswordMissing]).
+  String? legacyPasswordMissing;
 
   // Every file operation runs through here, one at a time: appends, idle
   // compaction and background compaction never interleave.
@@ -284,7 +299,8 @@ class _Worker {
 
   /// Reads the first readable 1.x file pair and writes it in the current
   /// format. The 1.x files are left as they are. Returns null when there is
-  /// nothing to convert.
+  /// nothing to convert; then [legacyPasswordMissing] names a 1.x file that
+  /// needs the password, if there was one.
   Future<String?> _convertLegacy(List<String> warnings) async {
     final paths = init.legacyPaths;
     for (var i = 0; i + 1 < paths.length; i += 2) {
@@ -298,6 +314,8 @@ class _Worker {
           await _compact();
           warnings.add('Converted ${file.path} to ${init.mainPath}');
           return snapshot.text;
+        } on LegacyPasswordMissing {
+          legacyPasswordMissing ??= file.path;
         } catch (e) {
           warnings.add('Could not read ${file.path}, left untouched ($e)');
         }

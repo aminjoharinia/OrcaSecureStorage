@@ -172,10 +172,16 @@ class StorageImpl {
       debugName: 'OrcaSecureStorage:$fileName',
     );
     final result = await ready.future;
-    _worker = result.port;
     for (final warning in result.warnings) {
       logError(warning);
     }
+    if (result.legacyPasswordRequired case final legacy?) {
+      // The worker wrote nothing and stopped; open nothing either.
+      _replies!.close();
+      _replies = null;
+      throw LegacyPasswordRequiredException(fileName, legacy);
+    }
+    _worker = result.port;
 
     _watchLifecycle();
 

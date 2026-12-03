@@ -18,7 +18,13 @@ Borges.
 
 Supports Android, iOS, Web, Mac, Linux, and Windows. Can store String, int,
 double, bool, Map and List, and objects with a `toJson()` method (read back
-as a `Map` after a restart). Requires Dart 3.10 (Flutter 3.38) or later.
+as a `Map` after a restart). Requires Dart 3.10 (Flutter 3.38) or later,
+because [webcrypto](https://pub.dev/packages/webcrypto) 0.6.1 does.
+
+The whole container is kept in memory, so it is meant for small to medium
+data: settings, tokens, cached records, up to a few MB per container (see
+"How it works" below). For larger data, use several containers or a
+database such as SQLite.
 
 ### Add to your pubspec:
 Pin a release tag, so `flutter pub upgrade` never changes the file format
@@ -28,7 +34,7 @@ dependencies:
   orca_secure_storage:
     git:
       url: https://github.com/aminjoharinia/OrcaSecureStorage.git
-      ref: v2.5.1
+      ref: v2.6.0
 ```
 ### Install it
 
@@ -36,8 +42,8 @@ You can install packages from the command line:
 
 with `Flutter`:
 
-```css
-$  flutter packages get
+```bash
+flutter pub get
 ```
 
 ### Import it
@@ -49,20 +55,36 @@ import 'package:orca_secure_storage/orca_secure_storage.dart';
 ````
 
 ### Initialize storage driver with await:
+Open the container with a random 32-byte key, created once and kept in
+secure platform storage (Keychain, Android Keystore), for example with
+[flutter_secure_storage](https://pub.dev/packages/flutter_secure_storage):
 ```dart
-main() async {
-  await OrcaSecureStorage.init(password: 'strongpassword');
+import 'dart:convert';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  const secure = FlutterSecureStorage();
+  final saved = await secure.read(key: 'orca_key');
+  final key = saved != null
+      ? base64.decode(saved)
+      : OrcaSecureStorage.generateKey();
+  if (saved == null) await secure.write(key: 'orca_key', value: base64.encode(key));
+
+  await OrcaSecureStorage.init(encryptionKey: key);
   runApp(App());
 }
 ```
 ### Password or encryption key
-A `password` is turned into the AES key with PBKDF2 (600,000 iterations,
-about 40 ms per container when it is opened). For fast opening, use a random
-32-byte `encryptionKey` instead and keep it in secure platform storage
-(Keychain, Android Keystore, e.g. with flutter_secure_storage):
+Prefer an `encryptionKey`, as above. A password written in your Dart code
+can be read out of the app binary by anyone who has it, so it does little
+more than hide the data; a key in the Keychain or Keystore stays out of the
+binary. A key also opens faster: a `password` is turned into the AES key
+with PBKDF2 (600,000 iterations, about 40 ms per container when it is
+opened). Use `password` for a passphrase the user types in, or to read data
+written with one, such as get_secure_storage 1.x files:
 ```dart
-final key = OrcaSecureStorage.generateKey(); // once; store it securely
-await OrcaSecureStorage.init(encryptionKey: key);
+await OrcaSecureStorage.init(password: userPassphrase);
 ```
 To move existing password-protected data (including 1.x files) to a key, pass
 both once; files are read with the password and rewritten with the key:
@@ -75,11 +97,23 @@ still protected by the password.
 If your app was released with get_secure_storage 1.x, **keep passing the
 password with the key for good**. 1.x files can still turn up after the
 conversion: a user who updates late, or a phone backup from before the update
-restored on a new device. With the key alone, such a container opens empty,
-and the empty `.oss` written then stops the 1.x file from being converted
-later. Passing the password costs nothing when there is no 1.x file: the 1.x
-key is only derived when one is found, and the password's PBKDF2 only runs
-for files written with a password.
+restored on a new device. Passing the password costs nothing when there is
+no 1.x file: the 1.x key is only derived when one is found, and the
+password's PBKDF2 only runs for files written with a password.
+
+If a container has no `.oss` file yet and its 1.x file is encrypted, `init`
+without the password throws a `LegacyPasswordRequiredException` and writes
+nothing, so the 1.x file can still be converted by a later `init` with the
+password. (Opening it empty would write an empty `.oss`, which hides the 1.x
+file from every later start.) To discard the 1.x data on purpose, call
+`OrcaSecureStorage.deleteContainer(container)` and open it again:
+```dart
+try {
+  await OrcaSecureStorage.init(encryptionKey: key);
+} on LegacyPasswordRequiredException {
+  await OrcaSecureStorage.init(password: legacyPassword, encryptionKey: key);
+}
+```
 
 `write` returns before the data reaches disk; `await box.flush()` waits until
 it is saved.
@@ -95,13 +129,18 @@ await OrcaSecureStorage.init(encryptionKey: key, durability: Durability.os);
 | | `Durability.fsync` (default) | `Durability.os` |
 |---|---|---|
 | App crash, app killed | nothing saved is lost | nothing saved is lost (the OS still writes it) |
-| OS crash, power loss | nothing saved is lost | the latest saves can be lost; the container goes back to an earlier state |
+| OS crash, power loss | nothing saved is lost (on Apple platforms, see below) | the latest saves can be lost; the container goes back to an earlier state |
 | Damaged container | never | never: snapshots are still fsynced and replaced atomically, and a half-written change is detected and ignored |
 | Cost of a save | one fsync of the change log | none |
 
+On Apple platforms (iOS, macOS) `fsync` hands the data to the drive without
+flushing the drive's own cache, so a power loss or forced shutdown right
+after a save can still lose it; only `F_FULLFSYNC`, which this package does
+not use, would prevent that. An app crash or the app being killed loses
+nothing either way.
+
 How much the fsync costs depends on the device. On a Mac it is cheap, because
-on Apple platforms `fsync` hands the data to the drive without flushing the
-drive's own cache: in the [benchmark](benchmarkapp/results/2026-10-04_durability.md)
+of that: in the [benchmark](benchmarkapp/results/2026-10-04_durability.md)
 (10,000 strings, release build) writing everything took 24.7 ms with fsync
 and 25.5 ms without, and an update took 0.1 ms either way. On Android phones
 an fsync typically takes milliseconds, which is where `Durability.os` saves
@@ -111,7 +150,7 @@ What other storages mean by "saved":
 
 | Storage | A save is done when the data is | Survives a power loss |
 |---|---|---|
-| OrcaSecureStorage, `Durability.fsync` | fsynced to disk | yes |
+| OrcaSecureStorage, `Durability.fsync` | fsynced to disk | yes; on Apple platforms not the latest saves (no `F_FULLFSYNC`) |
 | OrcaSecureStorage, `Durability.os` | handed to the OS | not the latest saves |
 | Hive CE, Sembast, GetStorage | written to the file, without fsync | not the latest saves |
 | SharedPreferences | handed to the platform (on Apple platforms `NSUserDefaults`, which writes later) | not the latest saves |
@@ -121,7 +160,16 @@ On the web, data goes to `localStorage` and the browser decides when it
 reaches disk; `durability` has no effect there. Each save encrypts and
 stores the whole container, so a save waits 75 ms for more writes to join
 it: a burst of writes is stored once. `await box.flush()` stores at once, and
-so does hiding the tab (switching away or closing it).
+so does hiding the tab (switching away or closing it). Encryption in the
+browser is asynchronous, though, so when the tab is being closed the browser
+may end the page before that last save is stored: `await box.flush()` after
+changes you cannot afford to lose.
+
+Browsers allow about 5 MB of `localStorage` per site (shared by every
+container and anything else the site stores there), and the container is
+stored as base64, a third larger than its encrypted size. The web build does
+not compress, so a container of more than about 3 MB of JSON can fail to
+save with a `QuotaExceededError` (`flush()` throws it).
 
 ### Comparison with other storages
 Measured on an Apple Silicon Mac, release build, with the
@@ -346,6 +394,26 @@ the container is next opened. To get the data back, rename a copy to
 `.rejected` files usually mean the app passes a different key on each start,
 for example a key from `generateKey()` that is not kept in secure storage.
 
+### Threat model
+What the encryption protects against, and what it does not:
+
+- **Protected:** the data at rest. Someone who copies the files (a backup,
+  a lost device read off the disk, another app on a rooted device reading
+  the app's folder) sees only ciphertext, and a modified file is refused
+  rather than loaded (AES-GCM authenticates it).
+- **Not protected: memory.** An open container is kept decrypted in memory,
+  so malware with root access, a debugger, or a memory dump on a
+  compromised device can read it.
+- **Not protected: a key someone can get.** The data is as safe as the key.
+  A password written in the app's code can be read from the binary; a key in
+  the Keychain or Keystore is only as safe as the device's lock.
+- **File size.** Data is compressed before it is encrypted, so the size of
+  a file follows how well its contents compress. If attacker-controlled text
+  is stored in the same container as a secret, and the attacker can watch
+  the file size change as they vary that text, the size can leak something
+  about the secret. Keep secrets in a container of their own if that
+  applies to your app.
+
 #### use OrcaSecureStorage through an instance or use directly `OrcaSecureStorage().read('key')`
 ```dart
 final box = OrcaSecureStorage(password: 'strongpassword');
@@ -487,10 +555,10 @@ class MyPref {
 
 void updateAge() {
   final age = 0.val('age');
-  // or 
+  // or
   final age = ReadWriteValue('age', 0, () => box);
-  // or 
-  final age = Get.find<MyPref>().age;
+  // or, from an instance of MyPref
+  final age = myPref.age;
 
   age.val = 1; // will save to box
   final realAge = age.val; // will read from box
