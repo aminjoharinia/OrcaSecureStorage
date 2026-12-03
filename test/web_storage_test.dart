@@ -8,6 +8,7 @@ import 'package:orca_secure_storage/orca_secure_storage.dart';
 import 'package:web/web.dart' as web;
 
 // flutter test --platform chrome test/web_storage_test.dart
+// flutter test --platform chrome --wasm test/web_storage_test.dart (Wasm)
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   String? stored(String container) => web.window.localStorage.getItem(container);
@@ -87,5 +88,78 @@ void main() {
     expect(ls.getItem('hc.gs'), isNull);
     expect(ls.getItem('hc.rejected'), isNull);
     expect(ls.getItem('hc_other'), 'keep');
+  });
+
+  group('encryption key', () {
+    final key = List<int>.generate(32, (i) => 100 + i);
+    final ls = web.window.localStorage;
+
+    // Stored as 'OSS:' + base64 of the file; byte 5 is the KDF (2 = raw key).
+    List<int> fileBytes(String container) =>
+        base64.decode(ls.getItem(container)!.substring('OSS:'.length));
+
+    void copyTo(String from, String to) {
+      ls.removeItem('$to.rejected');
+      ls.setItem(to, ls.getItem(from)!);
+    }
+
+    test('round trip: encrypted with the key, no key derivation in the header', () async {
+      ls.removeItem('k_rt');
+      await OrcaSecureStorage.init(container: 'k_rt', encryptionKey: key);
+      final box = OrcaSecureStorage(container: 'k_rt');
+      await box.write('secret', {'name': 'سلام plaintext-marker'});
+      await box.writeAll({'n': 1, 'list': [1, 2, 3]});
+      await box.flush();
+
+      final bytes = fileBytes('k_rt');
+      expect(bytes[5], 2, reason: 'raw-key KDF');
+      expect(utf8.decode(bytes, allowMalformed: true), isNot(contains('plaintext-marker')));
+
+      copyTo('k_rt', 'k_rt_copy');
+      await OrcaSecureStorage.init(container: 'k_rt_copy', encryptionKey: key);
+      final copy = OrcaSecureStorage(container: 'k_rt_copy');
+      expect(copy.read('secret'), {'name': 'سلام plaintext-marker'});
+      expect(copy.read('n'), 1);
+      expect(copy.read('list'), [1, 2, 3]);
+    });
+
+    test('a wrong key or a password alone opens empty and keeps the data aside', () async {
+      ls.removeItem('k_src');
+      await OrcaSecureStorage.init(container: 'k_src', encryptionKey: key);
+      final box = OrcaSecureStorage(container: 'k_src');
+      await box.write('a', 1);
+      await box.flush();
+      final original = ls.getItem('k_src')!;
+
+      final wrongKey = List<int>.generate(32, (i) => i);
+      copyTo('k_src', 'k_wrong');
+      await OrcaSecureStorage.init(container: 'k_wrong', encryptionKey: wrongKey);
+      expect(OrcaSecureStorage(container: 'k_wrong').read('a'), isNull);
+      expect(ls.getItem('k_wrong.rejected'), original);
+
+      copyTo('k_src', 'k_pwonly');
+      await OrcaSecureStorage.init(container: 'k_pwonly', password: 'pw');
+      expect(OrcaSecureStorage(container: 'k_pwonly').read('a'), isNull);
+      expect(ls.getItem('k_pwonly.rejected'), original);
+    });
+
+    test('a password file opened with password and key is converted to the key', () async {
+      ls.removeItem('k_pw');
+      await OrcaSecureStorage.init(container: 'k_pw', password: 'pw');
+      final box = OrcaSecureStorage(container: 'k_pw');
+      await box.write('a', {'x': 1});
+      await box.flush();
+      expect(fileBytes('k_pw')[5], 1, reason: 'PBKDF2');
+
+      copyTo('k_pw', 'k_conv');
+      await OrcaSecureStorage.init(container: 'k_conv', password: 'pw', encryptionKey: key);
+      expect(OrcaSecureStorage(container: 'k_conv').read('a'), {'x': 1});
+      expect(fileBytes('k_conv')[5], 2, reason: 'rewritten with the key');
+
+      // From now on the key alone opens it.
+      copyTo('k_conv', 'k_conv_keyonly');
+      await OrcaSecureStorage.init(container: 'k_conv_keyonly', encryptionKey: key);
+      expect(OrcaSecureStorage(container: 'k_conv_keyonly').read('a'), {'x': 1});
+    });
   });
 }
