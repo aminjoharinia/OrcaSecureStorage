@@ -39,12 +39,12 @@ void main() {
       final running = queue.add<void>(() => gate.future);
       final waiting = queue.add<void>(() => ran = true);
       queue.cancelAllJobs();
+      // The dropped job's future fails instead of waiting forever.
+      final dropped = expectLater(waiting, throwsA(isA<SaveQueueCancelledException>()));
       gate.complete();
       await running;
-      await Future<void>.delayed(Duration.zero);
+      await dropped;
       expect(ran, isFalse);
-      // Dropped like GetQueue drops them: the future never completes.
-      expect(waiting.timeout(const Duration(milliseconds: 20)), throwsA(isA<TimeoutException>()));
       expect(await queue.add<int>(() => 2), 2);
     });
   });

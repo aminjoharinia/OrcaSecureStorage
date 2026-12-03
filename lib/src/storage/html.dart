@@ -46,9 +46,35 @@ class StorageImpl {
       ..changeValue("", null);
   }
 
-  static Future<bool> hasContainer(String container, [String? path]) async =>
-      true;
-  static Future<void> deleteContainer(String container, [String? path]) async {}
+  // The web has no folders: [path] is ignored by both.
+
+  /// Whether the container has a value in localStorage, its own or (for the
+  /// default container) the one stored under its name before the rename.
+  static Future<bool> hasContainer(String container, [String? path]) async {
+    final storage = web.window.localStorage;
+    return _keysOf(
+      container,
+      withCopies: false,
+    ).any((k) => storage.getItem(k) != null);
+  }
+
+  /// Removes the container's value, the 1.x value it was converted from and
+  /// the copies kept aside (`.gs`, `.rejected`), so a deleted container is
+  /// not converted again from old values. A container that is open keeps
+  /// its data in memory, and its next save stores it again.
+  static Future<void> deleteContainer(String container, [String? path]) async {
+    final storage = web.window.localStorage;
+    for (final key in _keysOf(container, withCopies: true)) {
+      storage.removeItem(key);
+    }
+  }
+
+  static List<String> _keysOf(String container, {required bool withCopies}) => [
+    container,
+    if (container == OrcaSecureStorage.defaultContainer)
+      OrcaSecureStorage.legacyDefaultContainer,
+    if (withCopies) ...['$container.gs', '$container.rejected'],
+  ];
 
   Future<bool> _exists() async {
     return localStorage.getItem(fileName) != null;
@@ -90,6 +116,8 @@ class StorageImpl {
   T? read<T>(String key) {
     return subject.value![key] as T?;
   }
+
+  bool containsKey(String key) => subject.value!.containsKey(key);
 
   T getKeys<T>() {
     return subject.value!.keys as T;

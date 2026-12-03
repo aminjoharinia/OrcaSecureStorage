@@ -110,6 +110,8 @@ class StorageImpl {
     }
   }
 
+  bool containsKey(String key) => subject.value!.containsKey(key);
+
   T getKeys<T>() {
     return subject.value!.keys as T;
   }
@@ -251,7 +253,7 @@ class StorageImpl {
 
   /// Copies kept aside after a failed open (see [rejectedPaths]).
   List<File> _rejectedFiles(String dir) => [
-        for (final ext in ['.oss', '.osslog'])
+        for (final ext in ['.oss', '.ossbak', '.osslog'])
           for (final path in rejectedPaths(_file(dir, ext).path)) File(path),
       ];
 

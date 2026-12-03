@@ -191,10 +191,14 @@ class OrcaSecureStorage {
     return _concrete.getValues();
   }
 
-  /// return data true if value is different of null;
+  /// Whether [key] has a value other than null. A key stored with a null
+  /// value returns false; use [containsKey] to tell it from a missing key.
   bool hasData(String key) {
     return (read(key) == null ? false : true);
   }
+
+  /// Whether [key] is in the container, even with a null value.
+  bool containsKey(String key) => _concrete.containsKey(key);
 
   Map<String, dynamic> get changes => _concrete.subject.changes;
 
@@ -310,7 +314,8 @@ class OrcaSecureStorage {
   Future<void> _tryFlush() async {
     if (_saveScheduled) return;
     _saveScheduled = true;
-    scheduleMicrotask(() => queue.add(_flush));
+    // Nobody awaits this future; a cancelled save completes it with an error.
+    scheduleMicrotask(() => queue.add(_flush).ignore());
   }
 
   Future<void> _flush() async {
@@ -362,9 +367,16 @@ class SaveQueue {
     return completer.future;
   }
 
-  /// Drops the jobs that have not started yet; their futures never complete.
+  /// Drops the jobs that have not started yet; their futures complete with
+  /// a [SaveQueueCancelledException], so nothing waits on them forever.
   /// The job running now finishes.
-  void cancelAllJobs() => _jobs.clear();
+  void cancelAllJobs() {
+    final dropped = List.of(_jobs);
+    _jobs.clear();
+    for (final (completer, _) in dropped) {
+      completer.completeError(SaveQueueCancelledException());
+    }
+  }
 
   Future<void> _next() async {
     if (_active || _jobs.isEmpty) return;
@@ -378,6 +390,13 @@ class SaveQueue {
     _active = false;
     _next();
   }
+}
+
+/// The error a job dropped by [SaveQueue.cancelAllJobs] completes with.
+class SaveQueueCancelledException implements Exception {
+  @override
+  String toString() =>
+      'SaveQueueCancelledException: the job was cancelled before it started';
 }
 
 class Microtask {

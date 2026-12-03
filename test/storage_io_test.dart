@@ -349,6 +349,84 @@ void main() {
     expect(file('rej_r.oss.rejected.2').existsSync(), isFalse);
   });
 
+  test('a rejected file identical to a kept copy is not copied again', () async {
+    await OrcaSecureStorage.init(container: 'dup', password: _password);
+    final box = OrcaSecureStorage(container: 'dup');
+    box.write('secret', 1);
+    await box.flush();
+    final original = bytes('dup.oss');
+    file('dup_r.oss.rejected').writeAsBytesSync(original);
+    file('dup_r.oss.rejected').setLastModifiedSync(DateTime(2020));
+
+    await reopen('dup', 'dup_r', password: 'wrong');
+    expect(bytes('dup_r.oss.rejected'), original);
+    expect(file('dup_r.oss.rejected.2').existsSync(), isFalse);
+    // Its time is refreshed, so it is kept for the full retention again.
+    expect(file('dup_r.oss.rejected').lastModifiedSync().year, DateTime.now().year);
+    // The backup had the same bytes as the main file: no extra copy.
+    expect(file('dup_r.ossbak.rejected').existsSync(), isFalse);
+  });
+
+  test('an unreadable backup that differs from the main file is kept aside', () async {
+    await OrcaSecureStorage.init(container: 'bk', password: _password);
+    final box = OrcaSecureStorage(container: 'bk');
+    box.write('v', 1);
+    await box.flush();
+    await OrcaSecureStorage.init(container: 'bk_other', password: _password);
+    final other = OrcaSecureStorage(container: 'bk_other');
+    other.write('v', 2);
+    await other.flush();
+    final older = bytes('bk_other.oss');
+
+    // A backup that differs from the main file: both are kept.
+    copyContainer('bk', 'bk_r');
+    file('bk_r.ossbak').writeAsBytesSync(older);
+    await OrcaSecureStorage.init(container: 'bk_r', password: 'wrong');
+    expect(bytes('bk_r.ossbak.rejected'), older);
+    expect(file('bk_r.oss.rejected').existsSync(), isTrue);
+
+    copyContainer('bk', 'bk_nomain');
+    file('bk_nomain.oss').deleteSync();
+    await OrcaSecureStorage.init(container: 'bk_nomain', password: 'wrong');
+    expect(file('bk_nomain.ossbak.rejected').existsSync(), isTrue);
+
+    await OrcaSecureStorage.deleteContainer('bk_r');
+    expect(file('bk_r.ossbak.rejected').existsSync(), isFalse);
+  });
+
+  test('when all rejected names are taken, the newest copy is replaced', () async {
+    await OrcaSecureStorage.init(container: 'full', password: _password);
+    final box = OrcaSecureStorage(container: 'full');
+    box.write('secret', 1);
+    await box.flush();
+    final original = bytes('full.oss');
+    final names = ['full_r.oss.rejected', for (var i = 2; i <= 5; i++) 'full_r.oss.rejected.$i'];
+    for (var i = 0; i < names.length; i++) {
+      file(names[i]).writeAsStringSync('copy $i');
+      file(names[i]).setLastModifiedSync(DateTime.now().subtract(Duration(days: 10 - i)));
+    }
+
+    await reopen('full', 'full_r', password: 'wrong');
+    for (var i = 0; i < 4; i++) {
+      expect(file(names[i]).readAsStringSync(), 'copy $i');
+    }
+    expect(bytes(names[4]), original);
+  });
+
+  test('rejected copies older than the retention are deleted on open', () async {
+    final old = file('exp.oss.rejected')..writeAsStringSync('old');
+    old.setLastModifiedSync(DateTime.now().subtract(const Duration(days: 31)));
+    final oldLog = file('exp.osslog.rejected.3')..writeAsStringSync('old log');
+    oldLog.setLastModifiedSync(DateTime.now().subtract(const Duration(days: 40)));
+    final recent = file('exp.ossbak.rejected')..writeAsStringSync('recent');
+    recent.setLastModifiedSync(DateTime.now().subtract(const Duration(days: 29)));
+
+    await OrcaSecureStorage.init(container: 'exp', password: _password);
+    expect(old.existsSync(), isFalse);
+    expect(oldLog.existsSync(), isFalse);
+    expect(recent.readAsStringSync(), 'recent');
+  });
+
   test('encryptionKey must be 32 bytes', () {
     expect(() => OrcaSecureStorage(container: 'badkey', encryptionKey: [1, 2, 3]),
         throwsArgumentError);

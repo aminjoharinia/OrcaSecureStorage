@@ -70,4 +70,22 @@ void main() {
     await OrcaSecureStorage.init(container: 'reopen_copy', password: 'pw');
     expect(OrcaSecureStorage(container: 'reopen_copy').read('a'), {'x': 1});
   });
+
+  test('hasContainer and deleteContainer use localStorage', () async {
+    final ls = web.window.localStorage;
+    for (final k in ['hc', 'hc.gs', 'hc.rejected']) {
+      ls.removeItem(k);
+    }
+    expect(await OrcaSecureStorage.hasContainer('hc'), isFalse);
+    await OrcaSecureStorage.init(container: 'hc', password: 'pw');
+    expect(await OrcaSecureStorage.hasContainer('hc'), isTrue);
+    ls.setItem('hc.gs', 'old');
+    ls.setItem('hc.rejected', 'bad');
+    ls.setItem('hc_other', 'keep');
+    await OrcaSecureStorage.deleteContainer('hc');
+    expect(await OrcaSecureStorage.hasContainer('hc'), isFalse);
+    expect(ls.getItem('hc.gs'), isNull);
+    expect(ls.getItem('hc.rejected'), isNull);
+    expect(ls.getItem('hc_other'), 'keep');
+  });
 }

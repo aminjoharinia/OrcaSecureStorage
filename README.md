@@ -28,7 +28,7 @@ dependencies:
   orca_secure_storage:
     git:
       url: https://github.com/aminjoharinia/OrcaSecureStorage.git
-      ref: v2.5.0
+      ref: v2.5.1
 ```
 ### Install it
 
@@ -336,7 +336,15 @@ encrypt it, pass `migrateUnencrypted: true`:
 await OrcaSecureStorage.init(password: 'strongpassword', migrateUnencrypted: true);
 ```
 A `.oss` file that cannot be read (wrong password, tampering) is kept as
-`<container>.oss.rejected` before the container starts empty.
+`<container>.oss.rejected` before the container starts empty (with the
+backup as `.ossbak.rejected` when it differs, and the change log as
+`.osslog.rejected`). Up to five copies of each are kept (`.rejected.2` …
+`.rejected.5`); a file identical to a copy already kept is not copied again.
+Copies are deleted automatically 30 days after they were last rejected, when
+the container is next opened. To get the data back, rename a copy to
+`<container>.oss` and open it with the original password or key. Repeated
+`.rejected` files usually mean the app passes a different key on each start,
+for example a key from `generateKey()` that is not kept in secure storage.
 
 #### use OrcaSecureStorage through an instance or use directly `OrcaSecureStorage().read('key')`
 ```dart

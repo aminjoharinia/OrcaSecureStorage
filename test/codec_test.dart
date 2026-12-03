@@ -84,6 +84,41 @@ void main() {
           throwsA(isA<StorageRejectedException>()));
     });
 
+    // Header: 'OSS', version, flags, kdf (5), u32 iterations (6-9),
+    // salt length (10), salt.
+    test('an iteration count above the limit is rejected without deriving a key', () async {
+      final bytes = await codec().encode(plain);
+      final t = Uint8List.fromList(bytes);
+      ByteData.sublistView(t).setUint32(6, 0xFFFFFFFF);
+      final watch = Stopwatch()..start();
+      await expectLater(codec().decode(t), throwsA(isA<StorageRejectedException>()));
+      // PBKDF2 with 4 billion iterations would take hours.
+      expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+      ByteData.sublistView(t).setUint32(6, 0);
+      await expectLater(codec().decode(t), throwsA(isA<StorageRejectedException>()));
+    });
+
+    test('a salt of the wrong length is rejected', () async {
+      final bytes = await codec().encode(plain);
+      final t = Uint8List.fromList(bytes)..[10] = 4;
+      await expectLater(codec().decode(t), throwsA(isA<StorageRejectedException>()));
+    });
+
+    test('a raw-key file with KDF parameters is rejected', () async {
+      final bytes = await codec(password: null, key: rawKey).encode(plain);
+      final t = Uint8List.fromList(bytes);
+      ByteData.sublistView(t).setUint32(6, 600000);
+      await expectLater(codec(password: null, key: rawKey).decode(t),
+          throwsA(isA<StorageRejectedException>()));
+    });
+
+    test('kdfIterations outside the accepted range is refused when writing', () async {
+      for (final n in [0, maxKdfIterations + 1]) {
+        final c = StorageCodec(StorageCodecConfig(password: 'pw', kdfIterations: n));
+        await expectLater(c.encode(plain), throwsArgumentError, reason: '$n');
+      }
+    });
+
     test('truncated file is a FormatException', () async {
       final bytes = await codec().encode(plain);
       expect(() => codec().decode(bytes.sublist(0, 10)), throwsFormatException);

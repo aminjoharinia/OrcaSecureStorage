@@ -31,13 +31,19 @@ import '../codec.dart';
 //   applied again.
 // - If the snapshot is unreadable, the backup is used with the log that
 //   belongs to it.
-// - Nothing is deleted on a failure: unreadable snapshots and logs are copied
-//   to `.rejected` files (up to five each) before the container starts over.
+// - Nothing is deleted on a failure: unreadable snapshots, backups and logs
+//   are copied to `.rejected` files (up to five each) before the container
+//   starts over. A copy identical to one already kept is not made again, and
+//   copies are deleted [rejectedRetention] after they were last rejected.
 
 /// Where an unreadable file at [path] is kept: `<path>.rejected`, then
 /// `<path>.rejected.2` up to `.rejected.5`.
 List<String> rejectedPaths(String path) =>
     ['$path.rejected', for (var i = 2; i <= 5; i++) '$path.rejected.$i'];
+
+/// How long a `.rejected` copy is kept after it was last rejected. Copies
+/// older than this are deleted when the container is opened.
+const rejectedRetention = Duration(days: 30);
 
 /// Writes go to the log until there has been no write for this long.
 const _idleDelay = Duration(milliseconds: 300);
@@ -213,6 +219,7 @@ class _Worker {
   /// for the UI isolate (its JSON text, or the snapshot's compressed bytes
   /// when nothing changed it), or null when there is no file yet.
   Future<Object?> load(List<String> warnings) async {
+    _deleteExpiredRejected(warnings);
     final main = File(init.mainPath);
     final backup = File(init.backupPath);
     final hasMain = _hasData(main);
@@ -258,6 +265,14 @@ class _Worker {
       if (hasMain) {
         final kept = _keepAside(main, warnings);
         warnings.add('Previous file kept as $kept');
+      }
+      // The backup is rewritten below too; keep it when it holds something
+      // the main file does not (an older version, or no main file at all).
+      if (hasBackup &&
+          (!hasMain ||
+              !_sameBytes(main.readAsBytesSync(), backup.readAsBytesSync()))) {
+        final kept = _keepAside(backup, warnings);
+        warnings.add('Previous backup kept as $kept');
       }
       _keepLogAside(warnings, 'the snapshot could not be read');
     }
@@ -387,25 +402,64 @@ class _Worker {
   }
 
   /// Copies [file] to the first free name of [rejectedPaths], so earlier
-  /// copies are not overwritten; when all are taken, replaces the oldest.
+  /// copies are not overwritten. A copy with the same bytes is not made
+  /// again (its time is refreshed instead). When all names are taken, the
+  /// newest copy is replaced: the earliest ones are usually the data that
+  /// was there before the failures began (for example a container opened
+  /// with a different key on every start).
   String _keepAside(File file, List<String> warnings) {
     final paths = rejectedPaths(file.path);
+    final bytes = file.readAsBytesSync();
+    final existing = [
+      for (final p in paths)
+        if (File(p).existsSync()) p,
+    ];
+    for (final p in existing) {
+      final copy = File(p);
+      if (copy.lengthSync() == bytes.length &&
+          _sameBytes(copy.readAsBytesSync(), bytes)) {
+        copy.setLastModifiedSync(DateTime.now());
+        return p;
+      }
+    }
     var target = paths.firstWhere(
-      (p) => !File(p).existsSync(),
+      (p) => !existing.contains(p),
       orElse: () => '',
     );
     if (target.isEmpty) {
-      target = paths.reduce((a, b) =>
-          File(a).lastModifiedSync().isBefore(File(b).lastModifiedSync())
+      target = existing.reduce((a, b) =>
+          File(a).lastModifiedSync().isAfter(File(b).lastModifiedSync())
               ? a
               : b);
       warnings.add('$target replaced: at most ${paths.length} rejected '
           'copies are kept');
     }
-    file.copySync(target);
-    // Copies may keep the source's time; the oldest copy is found by it.
+    File(target).writeAsBytesSync(bytes, flush: true);
+    // The time decides which copy is newest and when it expires.
     File(target).setLastModifiedSync(DateTime.now());
     return target;
+  }
+
+  /// Deletes `.rejected` copies of this container's files that were last
+  /// rejected more than [rejectedRetention] ago.
+  void _deleteExpiredRejected(List<String> warnings) {
+    final cutoff = DateTime.now().subtract(rejectedRetention);
+    for (final source in [init.mainPath, init.backupPath, init.logPath]) {
+      for (final path in rejectedPaths(source)) {
+        final copy = File(path);
+        try {
+          if (copy.existsSync() && copy.lastModifiedSync().isBefore(cutoff)) {
+            copy.deleteSync();
+            warnings.add(
+              'Deleted $path: rejected more than '
+              '${rejectedRetention.inDays} days ago',
+            );
+          }
+        } on FileSystemException {
+          // Left for the next open.
+        }
+      }
+    }
   }
 
   /// Finishes what [load] deferred. Runs right after the data was handed to

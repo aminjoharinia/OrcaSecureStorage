@@ -102,6 +102,11 @@ const int _kdfPbkdf2Sha256 = 1;
 const int _kdfRawKey = 2;
 const int _nonceLength = 12;
 const int _saltLength = 16;
+
+/// The most PBKDF2 iterations a file may ask for. The count is read from the
+/// header before it can be authenticated, so without a limit a modified file
+/// could make opening run PBKDF2 for hours. About 17× the default.
+const int maxKdfIterations = 10000000;
 const List<int> _logMagic = [0x4F, 0x53, 0x4C]; // 'OSL'
 const int _logVersion = 1;
 
@@ -223,6 +228,15 @@ class StorageCodec {
         ..addByte(0);
     } else {
       if (_salt == null) {
+        // A file this codec could not open again is never written.
+        if (config.kdfIterations < 1 ||
+            config.kdfIterations > maxKdfIterations) {
+          throw ArgumentError.value(
+            config.kdfIterations,
+            'kdfIterations',
+            'must be between 1 and $maxKdfIterations',
+          );
+        }
         final salt = Uint8List(_saltLength);
         fillRandomBytes(salt);
         _salt = salt;
@@ -271,6 +285,27 @@ class StorageCodec {
       final kdf = r.byte();
       final iterations = r.u32();
       final salt = r.bytes(r.byte());
+      // Checked before any key derivation: these fields are not
+      // authenticated until the payload is decrypted.
+      switch (kdf) {
+        case _kdfPbkdf2Sha256:
+          if (iterations < 1 || iterations > maxKdfIterations) {
+            throw StorageRejectedException(
+              'unsupported PBKDF2 iteration count $iterations',
+            );
+          }
+          if (salt.length != _saltLength) {
+            throw StorageRejectedException(
+              'unsupported salt length ${salt.length}',
+            );
+          }
+        case _kdfRawKey:
+          if (iterations != 0 || salt.isNotEmpty) {
+            throw StorageRejectedException(
+              'malformed header for an encryption-key file',
+            );
+          }
+      }
       final nonce = r.bytes(_nonceLength);
       final header = Uint8List.sublistView(bytes, 0, r.offset);
       final AesGcmSecretKey key;
