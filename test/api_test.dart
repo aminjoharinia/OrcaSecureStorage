@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:orca_secure_storage/orca_secure_storage.dart';
 
+import 'utils/temp_dir.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory dir;
@@ -18,17 +20,7 @@ void main() {
               : null,
         );
   });
-  tearDownAll(() async {
-    for (var attempt = 0; ; attempt++) {
-      try {
-        dir.deleteSync(recursive: true);
-        return;
-      } on FileSystemException {
-        if (attempt == 20) rethrow;
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      }
-    }
-  });
+  tearDownAll(() => deleteTempDir(dir));
 
   test('containsKey tells a null value from a missing key', () async {
     await OrcaSecureStorage.init(container: 'contains', password: 'pw');

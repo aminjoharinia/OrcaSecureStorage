@@ -9,6 +9,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:orca_secure_storage/orca_secure_storage.dart';
 import 'package:orca_secure_storage/src/codec.dart';
 
+import 'utils/temp_dir.dart';
+
 const _password = 'p4ssw0rd';
 
 void main() {
@@ -24,19 +26,7 @@ void main() {
           call.method == 'getApplicationDocumentsDirectory' ? dir.path : null,
     );
   });
-  tearDownAll(() async {
-    // A container reopened from a snapshot plus log folds them into a new
-    // snapshot in the background after opening; let that finish.
-    for (var attempt = 0;; attempt++) {
-      try {
-        dir.deleteSync(recursive: true);
-        return;
-      } on FileSystemException {
-        if (attempt == 20) rethrow;
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      }
-    }
-  });
+  tearDownAll(() => deleteTempDir(dir));
 
   File file(String name) => File('${dir.path}/$name');
   List<int> bytes(String name) => file(name).readAsBytesSync();

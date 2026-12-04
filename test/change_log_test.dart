@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:orca_secure_storage/orca_secure_storage.dart';
 
+import 'utils/temp_dir.dart';
+
 // The change log (<container>.osslog): updates are appended and fsynced, and
 // folded into the snapshot when idle. These tests simulate crashes and damage
 // by copying and editing the files, then opening them as a new container.
@@ -23,7 +25,7 @@ void main() {
       (call) async => call.method == 'getApplicationDocumentsDirectory' ? dir.path : null,
     );
   });
-  tearDownAll(() => dir.deleteSync(recursive: true));
+  tearDownAll(() => deleteTempDir(dir));
 
   File file(String name) => File('${dir.path}/$name');
   List<int> bytes(String name) => file(name).readAsBytesSync();
