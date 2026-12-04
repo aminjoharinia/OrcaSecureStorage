@@ -113,8 +113,9 @@ class OrcaSecureStorage {
           macField: kMac,
           cipherTextField: kCipherText,
         ));
-      } on LegacyPasswordRequiredException {
-        // Not opened: let a later init (with the password) open it afresh.
+      } catch (_) {
+        // Not opened (a 1.x file needs the password, the container is in
+        // use elsewhere, ...): let a later init open it afresh.
         if (identical(_sync[key], this)) _sync.remove(key);
         rethrow;
       }
@@ -181,8 +182,70 @@ class OrcaSecureStorage {
   static Future<bool> hasContainer(String container, [String? path]) =>
       StorageImpl.hasContainer(container, path);
 
-  static Future<void> deleteContainer(String container, [String? path]) =>
-      StorageImpl.deleteContainer(container, path);
+  /// Deletes the container's files. A container open here on the same
+  /// files is closed first (its pending changes are saved, then deleted).
+  /// Throws a [ContainerInUseException] while another process, isolate or
+  /// Flutter engine has it open.
+  static Future<void> deleteContainer(String container, [String? path]) async {
+    if (_sync[container] case final open? when open._path == path) {
+      await open.close();
+    }
+    await StorageImpl.deleteContainer(container, path);
+  }
+
+  /// Saves pending changes, then releases the container: its background
+  /// isolate stops and its files can be opened by another process, isolate
+  /// or engine. Listeners are removed. Afterwards every method of this
+  /// instance throws a [StateError]; `OrcaSecureStorage.init` opens the
+  /// container again (as a new instance).
+  ///
+  /// Writes made while closing throw. If the final save fails, this throws
+  /// and the container stays open, so nothing unsaved is dropped; call
+  /// close again to retry. Calling it on a closed container does nothing.
+  Future<void> close() async {
+    if (_closed) return;
+    final closing = _closing ??= _close();
+    try {
+      await closing;
+    } catch (_) {
+      if (identical(_closing, closing)) _closing = null;
+      rethrow;
+    }
+  }
+
+  bool _closed = false;
+  Future<void>? _closing;
+
+  Future<void> _close() async {
+    var opened = true;
+    try {
+      await initStorage;
+    } catch (_) {
+      opened = false; // nothing to save or stop
+    }
+    if (opened) {
+      await _flushNow();
+      await _concrete.close();
+    }
+    _closed = true;
+    final name = _concrete.fileName;
+    if (identical(_sync[name], this)) _sync.remove(name);
+    _keyListeners.clear();
+    _concrete.subject.dispose();
+  }
+
+  void _checkOpen() {
+    if (_closed) {
+      throw StateError('Container "${_concrete.fileName}" is closed.');
+    }
+  }
+
+  void _checkWritable() {
+    _checkOpen();
+    if (_closing != null) {
+      throw StateError('Container "${_concrete.fileName}" is closing.');
+    }
+  }
 
   Future<void> _init(StorageCodecConfig config) async {
     await _concrete.init(_initialData, config, _durability);
@@ -190,14 +253,17 @@ class OrcaSecureStorage {
 
   /// Reads a value in your container with the given key.
   T? read<T>(String key) {
+    _checkOpen();
     return _concrete.read(key);
   }
 
   T getKeys<T>() {
+    _checkOpen();
     return _concrete.getKeys();
   }
 
   T getValues<T>() {
+    _checkOpen();
     return _concrete.getValues();
   }
 
@@ -208,20 +274,29 @@ class OrcaSecureStorage {
   }
 
   /// Whether [key] is in the container, even with a null value.
-  bool containsKey(String key) => _concrete.containsKey(key);
+  bool containsKey(String key) {
+    _checkOpen();
+    return _concrete.containsKey(key);
+  }
 
   Map<String, dynamic> get changes => _concrete.subject.changes;
 
   /// Listen changes in your container
   VoidCallback listen(VoidCallback value) {
+    _checkOpen();
     return _concrete.subject.addListener(value);
   }
 
   final Map<Function, Function> _keyListeners = <Function, Function>{};
 
+  /// Calls [callback] with the new value whenever [key] is written or
+  /// removed, and with null when [erase] removes it. Returns a function that
+  /// removes the listener.
   VoidCallback listenKey(String key, ValueSetter callback) {
+    _checkOpen();
     listen() {
-      if (changes.keys.first == key) {
+      // One key per write or remove; every removed key after an erase.
+      if (changes.containsKey(key)) {
         callback(changes[key]);
       }
     }
@@ -252,6 +327,7 @@ class OrcaSecureStorage {
   /// passed is not saved by [save]. If any value cannot be converted to
   /// JSON, a [JsonUnsupportedObjectError] is thrown and nothing is stored.
   Future<void> writeAll(Map<String, dynamic> values) {
+    _checkWritable();
     _concrete.writeAll(values);
     return _tryFlush();
   }
@@ -259,6 +335,7 @@ class OrcaSecureStorage {
   /// Like [write], without saving. Throws the same way for a value that
   /// cannot be converted to JSON.
   void writeInMemory(String key, dynamic value) {
+    _checkWritable();
     _concrete.write(key, value);
   }
 
@@ -269,20 +346,23 @@ class OrcaSecureStorage {
   }
 
   /// remove data from container by key
-  Future<void> remove(String key) async {
+  Future<void> remove(String key) {
+    _checkWritable();
     _concrete.remove(key);
     return _tryFlush();
   }
 
   /// clear all data on your container
-  Future<void> erase() async {
+  Future<void> erase() {
+    _checkWritable();
     _concrete.clear();
     return _tryFlush();
   }
 
   /// Persists the container. Unlike [write], this re-encodes every key, so
   /// values changed in place (without a `write`) are saved too.
-  Future<void> save() async {
+  Future<void> save() {
+    _checkWritable();
     _concrete.markAllDirty();
     return _tryFlush();
   }
@@ -293,7 +373,12 @@ class OrcaSecureStorage {
   /// including changes whose save failed earlier. Throws if saving fails;
   /// the changes stay in memory and are tried again with the next write or
   /// [flush].
-  Future<void> flush() async {
+  Future<void> flush() {
+    _checkOpen();
+    return _flushNow();
+  }
+
+  Future<void> _flushNow() async {
     // Errors from earlier saves are superseded by this attempt.
     _saveError = null;
     _concrete.saveNow();
@@ -349,6 +434,7 @@ class OrcaSecureStorage {
   /// files, values are decoded when first read), since the map is handed
   /// out as it is.
   ValueStorage<Map<String, dynamic>> get listenable {
+    _checkOpen();
     _concrete.decodeAll();
     return _concrete.subject;
   }

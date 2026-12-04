@@ -2,12 +2,18 @@ import 'package:flutter/foundation.dart' show ValueListenable, VoidCallback;
 
 /// The container's map, with listeners told about every change. [changes]
 /// holds the last change: `{key: value}`, `{key: null}` after a remove, and
-/// `{'': null}` after an erase.
+/// after an erase `{'': null}` followed by every key that was removed, each
+/// with null.
 ///
 /// Until 2.5.0 this extended GetX's `Value`; it keeps the members that were
 /// used from it ([value], [addListener] returning a remover, [removeListener],
 /// [refresh], [update], [dispose]) and is still a [ValueListenable], so
 /// `ValueListenableBuilder` works with it.
+/// The [ValueStorage.changes] of an erase: `''` first (what 2.6 and earlier
+/// sent), then every key that was removed.
+Map<String, dynamic> erasedChanges(Iterable<String> keys) =>
+    {'': null, for (final key in keys) key: null};
+
 class ValueStorage<T> implements ValueListenable<T?> {
   ValueStorage(this._value);
 
@@ -28,6 +34,12 @@ class ValueStorage<T> implements ValueListenable<T?> {
 
   void changeValue(String key, dynamic value) {
     changes = {key: value};
+    refresh();
+  }
+
+  /// Several keys changed at once (an erase): one notification.
+  void changeValues(Map<String, dynamic> values) {
+    changes = values;
     refresh();
   }
 

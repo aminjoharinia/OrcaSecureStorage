@@ -5,6 +5,7 @@ import 'package:web/web.dart' as web;
 import 'package:orca_secure_storage/orca_secure_storage.dart';
 
 import '../codec.dart';
+import '../value.dart' show erasedChanges;
 import '../log.dart';
 
 class StorageImpl {
@@ -36,14 +37,22 @@ class StorageImpl {
   // ignore: unused_field
   AppLifecycleListener? _lifecycle;
 
+  /// Stops listening for the app being hidden. The last flush is the
+  /// caller's. localStorage needs no lock: a tab runs one isolate, and other
+  /// tabs are not coordinated (each keeps its own copy in memory).
+  Future<void> close() async {
+    _delay?.cancel();
+    _lifecycle?.dispose();
+    _lifecycle = null;
+  }
+
   void clear() {
     _dirty = true;
     localStorage.removeItem(fileName);
-    subject.value?.clear();
-
+    final removed = erasedChanges(subject.value?.keys ?? const <String>[]);
     subject
       ..value?.clear()
-      ..changeValue("", null);
+      ..changeValues(removed);
   }
 
   // The web has no folders: [path] is ignored by both.

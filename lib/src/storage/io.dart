@@ -2,12 +2,14 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:ui' show IsolateNameServer;
 
 import 'package:flutter/widgets.dart' show AppLifecycleListener;
 import 'package:orca_secure_storage/orca_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../codec.dart';
+import '../value.dart' show erasedChanges;
 import '../log.dart';
 import 'io_worker.dart';
 
@@ -38,11 +40,18 @@ class StorageImpl {
   RawReceivePort? _replies;
   final Map<int, Completer<void>> _pending = {};
   int _nextId = 0;
+  // Set when the worker isolate has exited.
+  bool _workerGone = false;
+
+  // Held while the container is open; see [_acquire].
+  RandomAccessFile? _lockFile;
+  String? _claimName;
 
   void clear() {
+    final removed = erasedChanges(subject.value!.keys);
     subject
       ..value!.clear()
-      ..changeValue("", null);
+      ..changeValues(removed);
     _dirty.clear();
     _encoded.clear();
     _cleared = true;
@@ -80,6 +89,7 @@ class StorageImpl {
     final id = _nextId++;
     final done = Completer<void>();
     _pending[id] = done;
+    _replies?.keepIsolateAlive = true;
     _worker!.send(FlushRequest(id, reset, changes));
     try {
       await done.future;
@@ -132,7 +142,18 @@ class StorageImpl {
     final backup = _file(dir, '.ossbak');
     final log = _file(dir, '.osslog');
     main.parent.createSync(recursive: true);
+    await _acquire(dir);
+    try {
+      await _start(dir, main, backup, log, config, durability);
+    } catch (_) {
+      await _stopWorker();
+      _release();
+      rethrow;
+    }
+  }
 
+  Future<void> _start(String dir, File main, File backup, File log,
+      StorageCodecConfig config, Durability durability) async {
     final ready = Completer<WorkerReady>();
     final loaded = Completer<Map<String, dynamic>>();
     // Awaited only when there is data; a worker failure must not surface
@@ -145,11 +166,22 @@ class StorageImpl {
         loaded.complete(msg.data);
       } else if (msg is FlushReply) {
         final done = _pending.remove(msg.id);
+        _keepAliveWhileWaiting();
         if (msg.error == null) {
           done?.complete();
         } else {
           done?.completeError(Exception(msg.error));
         }
+      } else if (msg == null) {
+        // The worker exited (after close(), or it died).
+        _workerGone = true;
+        final error = Exception('OrcaSecureStorage worker stopped');
+        if (!ready.isCompleted) ready.completeError(error);
+        if (!loaded.isCompleted) loaded.completeError(error);
+        for (final done in _pending.values) {
+          done.completeError(error);
+        }
+        _pending.clear();
       } else if (msg is List) {
         // Uncaught worker error: [error, stack].
         final error = Exception('OrcaSecureStorage worker failed: ${msg.first}');
@@ -161,14 +193,20 @@ class StorageImpl {
         _pending.clear();
       }
     });
-    _replies!.keepIsolateAlive = false;
+    //^ The port keeps this isolate alive only while an answer is awaited
+    //^ (opening, a flush, closing), so an open container never keeps an
+    //^ isolate running by itself, and a background isolate that awaits
+    //^ init or flush is not ended halfway for lack of anything to wait on.
+    _replies!.keepIsolateAlive = true;
 
     await Isolate.spawn(
       storageWorkerMain,
       WorkerInit(_replies!.sendPort, main.path, backup.path, log.path,
           [for (final f in _legacyFiles(dir)) f.path], config,
-          fsyncLog: durability == Durability.fsync),
+          fsyncLog: durability == Durability.fsync,
+          parent: Isolate.current.controlPort),
       onError: _replies!.sendPort,
+      onExit: _replies!.sendPort,
       debugName: 'OrcaSecureStorage:$fileName',
     );
     final result = await ready.future;
@@ -177,8 +215,6 @@ class StorageImpl {
     }
     if (result.legacyPasswordRequired case final legacy?) {
       // The worker wrote nothing and stopped; open nothing either.
-      _replies!.close();
-      _replies = null;
       throw LegacyPasswordRequiredException(fileName, legacy);
     }
     _worker = result.port;
@@ -191,6 +227,11 @@ class StorageImpl {
     } else {
       subject.value = await loaded.future;
     }
+    _keepAliveWhileWaiting();
+  }
+
+  void _keepAliveWhileWaiting() {
+    _replies?.keepIsolateAlive = _pending.isNotEmpty;
   }
 
   //^ Writes go to a change log until the app is idle; when it leaves the
@@ -208,12 +249,120 @@ class StorageImpl {
     }
   }
 
+  /// Stops the worker after every request sent so far is done, and releases
+  /// the container's lock. The last flush is the caller's.
+  Future<void> close() async {
+    await _stopWorker();
+    _release();
+  }
+
+  Future<void> _stopWorker() async {
+    _lifecycle?.dispose();
+    _lifecycle = null;
+    final worker = _worker;
+    _worker = null;
+    if (worker != null && !_workerGone) {
+      final id = _nextId++;
+      final done = Completer<void>();
+      _pending[id] = done;
+    _replies?.keepIsolateAlive = true;
+      worker.send(CloseRequest(id));
+      try {
+        await done.future;
+      } catch (e) {
+        logError('closing $fileName: $e');
+      }
+    }
+    _replies?.close();
+    _replies = null;
+  }
+
+  //^ One opener per container. Two openers (two processes, or two isolates
+  //^ or Flutter engines of one app) would each append to the log and replace
+  //^ the snapshot, losing each other's changes.
+  //^ - Between processes: an exclusive lock on `<container>.osslock`. The OS
+  //^   releases it when the process ends.
+  //^ - Within the process: file locks do not exclude each other there (POSIX
+  //^   locks belong to the process), so the opener's isolate is registered
+  //^   under the files' real path in the process-wide IsolateNameServer. An
+  //^   entry left by an isolate that is gone (an engine destroyed without
+  //^   close()) is noticed with an immediate-priority ping, which a live
+  //^   isolate answers even while busy, and taken over.
+  Future<void> _acquire(String dir) async {
+    final lockPath = _file(dir, '.osslock').path;
+    var real = '${Directory(dir).resolveSymbolicLinksSync()}/$fileName';
+    if (Platform.isWindows) real = real.toLowerCase();
+    final name = 'OrcaSecureStorage:$real';
+    if (!await _claim(name)) {
+      throw ContainerInUseException(fileName, lockPath);
+    }
+    final file = File(lockPath).openSync(mode: FileMode.append);
+    try {
+      // The first byte, not "to the end": the file stays empty.
+      file.lockSync(FileLock.exclusive, 0, 1);
+    } on FileSystemException {
+      file.closeSync();
+      IsolateNameServer.removePortNameMapping(name);
+      throw ContainerInUseException(fileName, lockPath);
+    }
+    _lockFile = file;
+    _claimName = name;
+  }
+
+  void _release() {
+    final file = _lockFile;
+    _lockFile = null;
+    if (file != null) {
+      try {
+        file.unlockSync(0, 1);
+      } on FileSystemException {
+        // Closing releases it anyway.
+      }
+      file.closeSync();
+    }
+    final name = _claimName;
+    _claimName = null;
+    if (name != null) IsolateNameServer.removePortNameMapping(name);
+  }
+
+  static Future<bool> _claim(String name) async {
+    final mine = Isolate.current.controlPort;
+    for (var attempt = 0; attempt < 3; attempt++) {
+      if (IsolateNameServer.registerPortWithName(mine, name)) return true;
+      final owner = IsolateNameServer.lookupPortByName(name);
+      if (owner == null) continue; // released meanwhile
+      if (owner == mine || await _answers(owner)) return false;
+      // Its isolate is gone: take over, unless someone else already did.
+      if (IsolateNameServer.lookupPortByName(name) == owner) {
+        IsolateNameServer.removePortNameMapping(name);
+      }
+    }
+    return false;
+  }
+
+  static Future<bool> _answers(SendPort controlPort) async {
+    final reply = RawReceivePort();
+    final answered = Completer<bool>();
+    reply.handler = (_) {
+      if (!answered.isCompleted) answered.complete(true);
+    };
+    final timeout = Timer(const Duration(seconds: 1), () {
+      if (!answered.isCompleted) answered.complete(false);
+    });
+    Isolate(controlPort).ping(reply.sendPort, response: true, priority: Isolate.immediate);
+    final alive = await answered.future;
+    timeout.cancel();
+    reply.close();
+    return alive;
+  }
+
   void _compactNow() {
     final worker = _worker;
     if (worker == null) return;
     final id = _nextId++;
     final done = Completer<void>();
     _pending[id] = done;
+    _replies?.keepIsolateAlive = true;
     done.future.catchError((Object e) => logError('$e'));
     worker.send(CompactRequest(id));
   }
@@ -299,9 +448,19 @@ class StorageImpl {
     return File('$dir$separator${name ?? fileName}$extension');
   }
 
+  /// Refused with a [ContainerInUseException] while another opener has the
+  /// container. The `.osslock` file is kept: deleting a lock file another
+  /// opener may be about to lock would let two openers in.
   static Future<void> deleteContainer(String container, [String? path]) async {
     final tmp = StorageImpl(container, path);
-    await tmp._deleteFile();
+    final dir = await tmp._dir();
+    if (!Directory(dir).existsSync()) return;
+    await tmp._acquire(dir);
+    try {
+      await tmp._deleteFile();
+    } finally {
+      tmp._release();
+    }
   }
 
   static Future<bool> hasContainer(String container, [String? path]) async {

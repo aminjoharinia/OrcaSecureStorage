@@ -183,4 +183,32 @@ void main() {
       expect(OrcaSecureStorage(container: 'k_conv_keyonly').read('a'), {'x': 1});
     });
   });
+
+  test('close saves pending writes; the closed instance throws; init reopens', () async {
+    web.window.localStorage.removeItem('web_close');
+    await OrcaSecureStorage.init(container: 'web_close', password: 'pw');
+    final box = OrcaSecureStorage(container: 'web_close');
+    box.write('a', 1); // would wait for the save delay
+    await box.close();
+    expect(() => box.read('a'), throwsStateError);
+    expect(() => box.write('a', 2), throwsStateError);
+
+    await OrcaSecureStorage.init(container: 'web_close', password: 'pw');
+    final again = OrcaSecureStorage(container: 'web_close');
+    expect(identical(again, box), isFalse);
+    expect(again.read('a'), 1);
+    await again.close();
+  });
+
+  test('erase tells per-key listeners', () async {
+    web.window.localStorage.removeItem('web_erase');
+    await OrcaSecureStorage.init(container: 'web_erase', password: 'pw');
+    final box = OrcaSecureStorage(container: 'web_erase');
+    await box.write('a', 1);
+    Object? heard = 'nothing';
+    box.listenKey('a', (v) => heard = v);
+    await box.erase();
+    expect(heard, isNull);
+    await box.close();
+  });
 }

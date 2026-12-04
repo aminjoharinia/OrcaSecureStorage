@@ -54,8 +54,13 @@ const _minLogBytesBeforeCompaction = 64 * 1024;
 
 class WorkerInit {
   WorkerInit(this.replyTo, this.mainPath, this.backupPath, this.logPath, this.legacyPaths,
-      this.config, {this.fsyncLog = true});
+      this.config, {this.fsyncLog = true, this.parent});
   final SendPort replyTo;
+
+  /// The opener's isolate (its control port). The worker stops when it
+  /// exits without close(), so it never writes after another opener took
+  /// the container over.
+  final SendPort? parent;
   final String mainPath;
   final String backupPath;
   final String logPath;
@@ -138,11 +143,21 @@ class CompactRequest {
   final int id;
 }
 
+/// Stop: answered with a [FlushReply] once every earlier request is done and
+/// the log is closed; then the worker exits. Sent by `close()` after its
+/// final flush.
+class CloseRequest {
+  CloseRequest(this.id);
+  final int id;
+}
+
 class FlushReply {
   FlushReply(this.id, this.error);
   final int id;
   final String? error;
 }
+
+const _parentExited = 'OrcaSecureStorage:parent-exited';
 
 Future<void> storageWorkerMain(WorkerInit init) async {
   final port = ReceivePort();
@@ -173,7 +188,16 @@ Future<void> storageWorkerMain(WorkerInit init) async {
   // container does not wait for it. Requests run after it (serialised).
   await worker.serial(worker.afterLoad);
 
+  if (init.parent case final parent?) {
+    Isolate(parent).addOnExitListener(port.sendPort, response: _parentExited);
+  }
+
   port.listen((msg) {
+    if (msg == _parentExited) {
+      // Finish what was sent, then stop: nobody is left to answer.
+      worker.serial(() async => worker.shutdown()).whenComplete(port.close).ignore();
+      return;
+    }
     final int id;
     final Future<void> Function() job;
     if (msg is FlushRequest) {
@@ -182,6 +206,18 @@ Future<void> storageWorkerMain(WorkerInit init) async {
     } else if (msg is CompactRequest) {
       id = msg.id;
       job = worker.compactIfNeeded;
+    } else if (msg is CloseRequest) {
+      void reply(String? error) {
+        init.replyTo.send(FlushReply(msg.id, error));
+        // The last open port: the worker exits once it is closed.
+        port.close();
+      }
+
+      worker.serial(() async => worker.shutdown()).then(
+            (_) => reply(null),
+            onError: (Object e) => reply('$e'),
+          );
+      return;
     } else {
       return;
     }
@@ -570,7 +606,19 @@ class _Worker {
   }
 
   Future<void> compactIfNeeded() async {
+    if (_shutDown) return;
     if (_seq > 0 || _log == null) await _compact();
+  }
+
+  bool _shutDown = false;
+
+  /// Stops the idle timer and closes the log. The log is durable; the next
+  /// open replays it.
+  void shutdown() {
+    _shutDown = true;
+    _idle?.cancel();
+    _idle = null;
+    _closeLog();
   }
 
   /// Writes the whole container as a new snapshot and backup, then starts an

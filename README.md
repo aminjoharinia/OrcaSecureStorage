@@ -492,6 +492,11 @@ print(box.read('quote'));
 // out: OrcaSecureStorage is the best
 
 ```
+#### To check whether a key exists, even with a null value, use `containsKey`:
+```dart
+box.containsKey('quote'); // hasData('quote') is false for a null value
+```
+
 #### To remove a key, you can use `remove`:
 
 ```dart
@@ -519,11 +524,34 @@ box.listenKey('key', (value){
   print('new key is $value');
 });
 ```
+The callback gets null when the key is removed, also by `erase()`.
 
 #### To erase your container:
 ```dart
 box.erase();
 ```
+
+#### To close a container you no longer need:
+```dart
+await box.close();
+```
+`close` saves pending changes, stops the container's background isolate and
+releases its files. The instance can't be used afterwards; `init` opens the
+container again. Apps that open containers on the fly (one per user, per
+document) should close them, or every one keeps its isolate and memory until
+the app exits. `deleteContainer` closes a container that is open here first.
+
+#### One opener per container
+A container's files can be open in only one place at a time: one process,
+and in it one isolate or Flutter engine. A second opener gets a
+`ContainerInUseException` from `init` instead of silently overwriting the
+first one's changes. This covers a second copy of a desktop app, an app
+extension sharing the files, a background isolate and add-to-app engines.
+Close the container in one place before opening it in another. A process
+that ends releases its containers. An isolate that ends without `close()` is
+noticed when the next opener asks, and that opener takes over (on Windows,
+only once the dead isolate's file handle is freed). On the web each tab has
+its own copy in memory, and tabs are not coordinated.
 
 #### If you want to create different containers, simply give it a name. You can listen to specific containers, and also delete them.
 

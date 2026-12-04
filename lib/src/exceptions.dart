@@ -26,3 +26,27 @@ class LegacyPasswordRequiredException implements Exception {
       'the password. Pass `password` (with `encryptionKey` to convert it), or '
       'call deleteContainer("$container") to discard it.';
 }
+
+/// Thrown by `OrcaSecureStorage.init` and `deleteContainer` when the
+/// container's files are already in use by another opener: another process
+/// (a second copy of a desktop app, an app extension), or another isolate or
+/// Flutter engine of this app. Two openers would overwrite each other's
+/// changes, so the second one is refused.
+///
+/// Close the other opener first (`close()`), or use a different container.
+/// A process that ends releases its containers; so does an engine whose
+/// isolate is gone (detected when the next opener asks).
+class ContainerInUseException implements Exception {
+  ContainerInUseException(this.container, this.path);
+
+  /// The container that was being opened or deleted.
+  final String container;
+
+  /// Its lock file (`<container>.osslock`).
+  final String path;
+
+  @override
+  String toString() => 'ContainerInUseException: container "$container" is '
+      'open in another process, isolate or Flutter engine ($path). Close it '
+      'there first.';
+}

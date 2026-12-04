@@ -119,5 +119,6 @@ storage_benchmark/android/gradlew
 **/*.oss
 **/*.ossbak
 **/*.osslog
+**/*.osslock
 **/*.rejected
 **/*.rejected.*
