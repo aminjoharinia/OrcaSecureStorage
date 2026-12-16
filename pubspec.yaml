@@ -4,6 +4,14 @@ version: 2.6.4
 homepage: https://github.com/aminjoharinia/OrcaSecureStorage
 repository: https://github.com/aminjoharinia/OrcaSecureStorage
 
+screenshots:
+  - description: 'OrcaSecureStorage: encrypted, fast key-value storage for Flutter.'
+    path: doc/images/banner.png
+  - description: 'Reads come from memory; compression, encryption and saving run on a background isolate.'
+    path: doc/images/how_it_works.png
+  - description: 'Time for 100,000 entries against encrypted Hive CE (macOS, release build).'
+    path: doc/images/performance.png
+
 environment:
   sdk: ^3.10.0
 
