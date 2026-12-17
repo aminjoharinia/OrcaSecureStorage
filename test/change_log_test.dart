@@ -95,7 +95,9 @@ void main() {
     final r = await open('torn_r');
     expect(r.read('v'), 2);
     expect(bytes('torn_r.osslog.rejected'), full.sublist(0, full.length - 5));
-    await Future<void>.delayed(const Duration(milliseconds: 200)); // tidy-up after open
+    // The repair runs in the background after open and syncs three files,
+    // slow on some disks (Windows CI); close() answers once it is done.
+    await r.close();
     expect(logLength('torn_r'), header, reason: 'repaired: changes are in the snapshot now');
   });
 
