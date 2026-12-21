@@ -10,6 +10,9 @@ An encrypted key-value store for Flutter. Read values instantly, without
 `await`; changes are encrypted and saved in the background.
 
 ```dart
+// Once, at startup. See Quick start for how to create and keep the key.
+await OrcaSecureStorage.init(encryptionKey: key);
+
 final box = OrcaSecureStorage();
 box.write('theme', 'dark');
 final String? theme = box.read('theme'); // 'dark', no await
@@ -217,9 +220,9 @@ memory use and files.
 
 ![Time for 100,000 entries, OrcaSecureStorage against encrypted Hive CE. Write: 252 ms and 3.3 s. Delete: 103 ms and 2.7 s. Open and read: 257 and 345 ms. Read: 56 and 88 ms. Longest UI stall while opening: 5 and 908 ms.](doc/images/performance.png)
 
-With 50 to 100,000 entries, OrcaSecureStorage wrote 7–24× and deleted 8–33×
-faster than encrypted Hive CE, and opening did not block the UI. The
-trade-off is memory: while writing 100,000 records it peaked at 285 MB
+With 50 to 100,000 entries, version 2.4.0 of OrcaSecureStorage wrote 7–24×
+and deleted 8–33× faster than encrypted Hive CE, and opening did not block
+the UI. The trade-off is memory: while writing 100,000 records it peaked at 285 MB
 against 183 MB for Hive, unless you use `writeAll` or
 `keepWrittenObjects: false`.
 
