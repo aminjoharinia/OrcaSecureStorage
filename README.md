@@ -121,6 +121,13 @@ You can store `String`, `int`, `double`, `bool`, `List`, `Map`, and objects
 with a `toJson()` method, which are read back as a `Map` after a restart. A
 value that cannot be converted to JSON throws from `write` and is not stored.
 
+Read typed lists with `readList`. After a restart a stored list is a
+`List<dynamic>`, so `read<List<String>>` would throw:
+
+```dart
+final List<String> tags = box.readList<String>('tags') ?? [];
+```
+
 ### Wait until data is saved
 
 `write` makes the value readable at once and saves it in the background. To

@@ -257,6 +257,18 @@ class OrcaSecureStorage {
     return _concrete.read(key);
   }
 
+  /// Reads a list with elements of type [T]. Use this instead of
+  /// `read<List<T>>`, which throws once the container has been reopened:
+  /// a list loaded from disk is a `List<dynamic>`.
+  ///
+  /// The result shares its elements with the stored list, so [save] stores
+  /// changes made to it. An element that is not a [T] throws a [TypeError]
+  /// when it is accessed. Returns null if there is no value.
+  List<T>? readList<T>(String key) {
+    final list = read<List<dynamic>>(key);
+    return list is List<T> ? list : list?.cast<T>();
+  }
+
   T getKeys<T>() {
     _checkOpen();
     return _concrete.getKeys();

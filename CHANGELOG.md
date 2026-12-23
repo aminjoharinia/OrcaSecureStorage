@@ -1,3 +1,7 @@
+## [Unreleased]
+- **New: `readList<T>()`.** Reads a list with its element type, also after a restart, when `read<List<T>>` throws because a list loaded from disk is a `List<dynamic>`.
+- Example: the container is opened with a random key kept in the Keychain or Keystore, not a password written in the code.
+
 ## [2.6.4]
 - **New: `close()`.** Saves pending changes, stops the container's background isolate, removes its listeners and releases its files; `init` opens it again as a new instance. Every method of a closed instance throws a `StateError`, and writes made while it is closing throw too. If the final save fails, `close` throws and the container stays open. Containers used to stay open until the app exited.
 - **One opener per container.** Opening a container whose files are already open in another process (a second copy of a desktop app, an app extension) or in another isolate or Flutter engine of the app now throws a `ContainerInUseException`, instead of letting both write and lose each other's changes. Processes are kept apart by an exclusive lock on a new `<container>.osslock` file, isolates and engines of one process through `IsolateNameServer` (file locks don't exclude each other within a process). An isolate that ended without `close()` is noticed by the next opener, which takes over; its background worker stops when it ends. `deleteContainer` closes a container open here on the same files first, and throws `ContainerInUseException` while it is open elsewhere. The `.osslock` file is not deleted with the container.

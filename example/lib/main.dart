@@ -1,10 +1,27 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:orca_secure_storage/orca_secure_storage.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await OrcaSecureStorage.init(password: 'strongpassword');
+  await OrcaSecureStorage.init(encryptionKey: await loadKey());
   runApp(const App());
+}
+
+/// The encryption key: created on the first launch and kept in the Keychain
+/// or Android Keystore, so it is never written in the code.
+Future<List<int>> loadKey() async {
+  // The macOS option avoids needing the Keychain Sharing capability.
+  const keychain = FlutterSecureStorage(
+    mOptions: MacOsOptions(usesDataProtectionKeychain: false),
+  );
+  final saved = await keychain.read(key: 'orca_key');
+  if (saved != null) return base64.decode(saved);
+  final key = OrcaSecureStorage.generateKey();
+  await keychain.write(key: 'orca_key', value: base64.encode(key));
+  return key;
 }
 
 class App extends StatefulWidget {
