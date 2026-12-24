@@ -52,6 +52,11 @@ const rejectedRetention = Duration(days: 30);
 /// Writes go to the log until there has been no write for this long.
 const _idleDelay = Duration(milliseconds: 300);
 
+/// A failed fold is tried again after this long, then after twice as long
+/// each time, [_foldRetries] times. A new write starts over.
+const _foldRetryDelay = Duration(seconds: 1);
+const _foldRetries = 6;
+
 /// The log is folded into a new snapshot once it is larger than the
 /// snapshot (and at least this big), which bounds disk use and replay time.
 const _minLogBytesBeforeCompaction = 64 * 1024;
@@ -225,7 +230,7 @@ Future<void> storageWorkerMain(WorkerInit init) async {
       job = () => worker.flush(msg);
     } else if (msg is CompactRequest) {
       id = msg.id;
-      job = worker.compactIfNeeded;
+      job = worker.fold;
     } else if (msg is CloseRequest) {
       void reply(String? error) {
         init.replyTo.send(FlushReply(msg.id, error));
@@ -597,6 +602,7 @@ class _Worker {
         // Snapshot + log are still complete on disk, and the next save tries
         // again. Uncaught, this would end the worker.
         logError('Could not write a snapshot of ${init.mainPath} ($e)');
+        _foldLater(_foldRetryDelay, _foldRetries);
       }
     }
   }
@@ -656,8 +662,7 @@ class _Worker {
     if (_logBytes > max(_minLogBytesBeforeCompaction, _snapshotBytes)) {
       await _compact();
     } else {
-      _idle?.cancel();
-      _idle = Timer(_idleDelay, () => serial(compactIfNeeded).ignore());
+      _foldLater(_idleDelay, _foldRetries);
     }
   }
 
@@ -681,9 +686,28 @@ class _Worker {
     return sb.toString();
   }
 
-  Future<void> compactIfNeeded() async {
-    if (_shutDown) return;
-    if (_seq > 0 || _log == null) await _compact();
+  /// Folds the log into a new snapshot if it has changes. After a failure
+  /// (disk full, a file in use) it is tried again later, up to [retries]
+  /// times; until then the changes stay safe in the log.
+  Future<void> fold({int retries = _foldRetries}) async {
+    if (_shutDown || (_seq == 0 && _log != null)) return;
+    try {
+      await _compact();
+    } catch (_) {
+      if (retries > 0) {
+        _foldLater(_foldRetryDelay * (1 << (_foldRetries - retries)), retries - 1);
+      }
+      rethrow;
+    }
+  }
+
+  void _foldLater(Duration delay, int retries) {
+    _idle?.cancel();
+    _idle = Timer(delay, () {
+      serial(() => fold(retries: retries)).catchError((Object e) {
+        logError('Could not write a snapshot of ${init.mainPath} ($e)');
+      });
+    });
   }
 
   bool _shutDown = false;
@@ -733,7 +757,17 @@ class _Worker {
   static Future<void> _atomicWrite(String path, List<int> bytes) async {
     final tmp = File('$path.tmp');
     await tmp.writeAsBytes(bytes, flush: true);
-    await tmp.rename(path);
+    // Windows refuses to replace a file while another program (a virus
+    // scanner, a backup) has it open, usually for a few milliseconds.
+    for (var wait = 10;; wait *= 2) {
+      try {
+        await tmp.rename(path);
+        return;
+      } on FileSystemException {
+        if (!Platform.isWindows || wait > 320) rethrow;
+        await Future<void>.delayed(Duration(milliseconds: wait));
+      }
+    }
   }
 
   static bool _sameBytes(List<int> a, List<int> b) {

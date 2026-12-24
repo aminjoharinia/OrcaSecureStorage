@@ -1,3 +1,7 @@
+## [Unreleased]
+- **Fix: a failed fold of the change log is tried again.** When writes pause, the log is folded into a new snapshot. If that failed once (disk full, a file briefly in use), it was not tried again until the next save, the app going to the background or the next open; no data was lost, but the log stayed. It is now retried after 1, 2, 4, 8, 16 and 32 seconds.
+- **Windows: replacing a file that another program has open for a moment** (a virus scanner, for example) is retried for up to about 0.6 seconds instead of failing the save.
+
 ## [2.7.0]
 - **New: `readList<T>()`.** Reads a list with its element type, also after a restart, when `read<List<T>>` throws because a list loaded from disk is a `List<dynamic>`.
 - **Fix: a temporary file error while opening no longer empties the container.** When the files could not be read or written at that moment (no permission, locked, disk full), `init` succeeded with an empty container, and the next save could replace the stored data for good. `init` now throws the `FileSystemException` and leaves the data as it is, so it can be retried. If only the change log cannot be written, the container opens with its data and `flush` reports the error. The same goes for converting 1.x and get_storage files, and for a conversion on the web that does not fit in `localStorage`. Damaged files and wrong keys are handled as before.

@@ -6,13 +6,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:orca_secure_storage/orca_secure_storage.dart';
 
 import 'utils/temp_dir.dart';
+import 'utils/wait_for.dart';
 
 // The change log (<container>.osslog): updates are appended and fsynced, and
 // folded into the snapshot when idle. These tests simulate crashes and damage
 // by copying and editing the files, then opening them as a new container.
 
 final _key = List<int>.generate(32, (i) => i * 3 + 1);
-const _idle = Duration(milliseconds: 700); // > the 300 ms idle delay
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -31,6 +31,11 @@ void main() {
   List<int> bytes(String name) => file(name).readAsBytesSync();
   int logLength(String c) => file('$c.osslog').lengthSync();
   const header = 21;
+
+  /// The log of [c] has been folded into its snapshot (300 ms after the last
+  /// write, plus the time that takes): resetting the log is the last step.
+  Future<void> folded(String c) =>
+      waitFor('the log of $c to be folded', () => logLength(c) == header);
 
   void copy(String from, String to, {List<String> exts = const ['.oss', '.ossbak', '.osslog']}) {
     for (final ext in exts) {
@@ -57,7 +62,7 @@ void main() {
   test('an update appends to the log and leaves the snapshot alone', () async {
     final box = await open('lg');
     await put(box, 'a', 1);
-    await Future<void>.delayed(_idle);
+    await folded('lg');
     final snapshot = bytes('lg.oss');
 
     await put(box, 'b', {'nested': [1, 2]});
@@ -74,7 +79,7 @@ void main() {
     final box = await open('idle');
     await put(box, 'x', 'first');
     await put(box, 'x', 'second');
-    await Future<void>.delayed(_idle);
+    await folded('idle');
 
     expect(logLength('idle'), header);
     expect(bytes('idle.ossbak'), bytes('idle.oss'));
@@ -84,7 +89,7 @@ void main() {
 
   test('a torn last record is dropped; earlier changes survive; log kept aside', () async {
     final box = await open('torn');
-    await Future<void>.delayed(_idle);
+    await folded('torn');
     await put(box, 'v', 1);
     await put(box, 'v', 2);
     await put(box, 'v', 3);
@@ -103,13 +108,13 @@ void main() {
 
   test('a log from before the current snapshot is not applied again', () async {
     final box = await open('stale');
-    await Future<void>.delayed(_idle);
+    await folded('stale');
     await put(box, 'zombie', true);
     final oldLog = bytes('stale.osslog'); // belongs to the snapshot without zombie
-    await Future<void>.delayed(_idle);
+    await folded('stale');
     box.remove('zombie');
     await flushed(box);
-    await Future<void>.delayed(_idle); // snapshot now has no zombie
+    await folded('stale'); // snapshot now has no zombie
 
     // Crash between writing that snapshot and resetting the log:
     copy('stale', 'stale_r', exts: ['.oss', '.ossbak']);
@@ -123,13 +128,13 @@ void main() {
   test('without encryption, a stale log is not applied either', () async {
     await OrcaSecureStorage.init(container: 'pstale');
     final box = OrcaSecureStorage(container: 'pstale');
-    await Future<void>.delayed(_idle);
+    await folded('pstale');
     await put(box, 'zombie', true);
     final oldLog = bytes('pstale.osslog');
-    await Future<void>.delayed(_idle);
+    await folded('pstale');
     box.remove('zombie');
     await flushed(box);
-    await Future<void>.delayed(_idle);
+    await folded('pstale');
 
     copy('pstale', 'pstale_r', exts: ['.oss', '.ossbak']);
     file('pstale_r.osslog').writeAsBytesSync(oldLog);
@@ -141,7 +146,7 @@ void main() {
   test('main snapshot damaged: backup + its log give the latest state', () async {
     final box = await open('dmg');
     await put(box, 'a', 1);
-    await Future<void>.delayed(_idle);
+    await folded('dmg');
     await put(box, 'b', 2);
     copy('dmg', 'dmg_r');
     file('dmg_r.oss').writeAsStringSync('garbage');
@@ -154,10 +159,10 @@ void main() {
   test('crash after the new snapshot but before the backup', () async {
     final box = await open('half');
     await put(box, 'a', 1);
-    await Future<void>.delayed(_idle);
+    await folded('half');
     await put(box, 'b', 2); // in the log of snapshot 1
     copy('half', 'half_old'); // snapshot 1, backup 1, log with b
-    await Future<void>.delayed(_idle); // snapshot 2 contains a and b
+    await folded('half'); // snapshot 2 contains a and b
 
     // New main, old backup, old log.
     file('half.oss').copySync('${dir.path}/half_r.oss');
@@ -175,7 +180,7 @@ void main() {
 
   test('a wrong key never destroys the snapshot or the log', () async {
     final box = await open('wk');
-    await Future<void>.delayed(_idle);
+    await folded('wk');
     await put(box, 'secret', 'kept');
     copy('wk', 'wk_r');
     final snapshot = bytes('wk_r.oss');
@@ -189,7 +194,7 @@ void main() {
 
   test('a tampered record stops the replay there; the log is kept aside', () async {
     final box = await open('tamper');
-    await Future<void>.delayed(_idle);
+    await folded('tamper');
     await put(box, 'k1', 'one');
     final afterFirst = logLength('tamper');
     await put(box, 'k2', 'two');
@@ -207,7 +212,7 @@ void main() {
   test('without encryption, a checksum catches a damaged record', () async {
     await OrcaSecureStorage.init(container: 'plainlog');
     final box = OrcaSecureStorage(container: 'plainlog');
-    await Future<void>.delayed(_idle);
+    await folded('plainlog');
     await put(box, 'k1', 'one');
     final afterFirst = logLength('plainlog');
     await put(box, 'k2', 'two');
@@ -237,14 +242,14 @@ void main() {
 
   test('the encrypted log contains no plaintext', () async {
     final box = await open('enc');
-    await Future<void>.delayed(_idle);
+    await folded('enc');
     await put(box, 'note', 'visible-secret-text');
     expect(latin1.decode(bytes('enc.osslog')).contains('visible-secret-text'), isFalse);
   });
 
   test('password-protected log converts to a key on open', () async {
     final box = await open('pwlog', password: 'pw');
-    await Future<void>.delayed(_idle);
+    await folded('pwlog');
     await put(box, 'ledger', [1, 2, 3]); // in the log, encrypted with the password key
     copy('pwlog', 'pwlog_r');
 

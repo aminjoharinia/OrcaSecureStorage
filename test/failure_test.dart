@@ -1,16 +1,17 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:orca_secure_storage/orca_secure_storage.dart';
 
 import 'utils/temp_dir.dart';
+import 'utils/wait_for.dart';
 
 // Files that cannot be read or written for a while, listeners that write or
 // throw, and containers used without their key.
 
 final _key = List<int>.generate(32, (i) => i * 5 + 2);
-const _idle = Duration(milliseconds: 700); // > the 300 ms idle delay
 const _limit = Duration(seconds: 10); // for a save that must not hang
 
 void main() {
@@ -37,12 +38,20 @@ void main() {
     return OrcaSecureStorage(container: c);
   }
 
+  /// The log of [c] has been folded into its snapshot, leaving its header.
+  Future<void> folded(String c) => waitFor(
+      'the log of $c to be folded', () => file('$c.osslog').lengthSync() == 21);
+
+  /// The snapshot of [c] is no longer [before].
+  Future<void> newSnapshot(String c, List<int> before) => waitFor(
+      'a new snapshot of $c', () => !listEquals(file('$c.oss').readAsBytesSync(), before));
+
   /// A closed container holding token = abc, in its snapshot (an empty log).
   Future<void> stored(String c) async {
     final box = await open(c);
     box.write('token', 'abc');
     await box.flush();
-    await Future<void>.delayed(_idle);
+    await folded(c);
     await box.close();
   }
 
@@ -130,9 +139,11 @@ void main() {
     final box = await open('backup_fail');
     await box.flush();
     final blocked = block('backup_fail.ossbak');
+    final before = file('backup_fail.oss').readAsBytesSync();
     box.write('two', 2);
     await box.flush();
-    await Future<void>.delayed(_idle); // snapshot written, its backup not
+    await newSnapshot('backup_fail', before); // written, its backup not
+    await Future<void>.delayed(const Duration(milliseconds: 100));
     blocked.deleteSync();
     box.write('three', 3);
     await box.flush();
@@ -146,6 +157,33 @@ void main() {
     await crashed.close();
     await box.close();
   });
+
+  for (final ext in ['.oss', '.ossbak', '.osslog']) {
+    test('a fold that failed on $ext is tried again without another write', () async {
+      final c = 'refold_${ext.substring(1)}';
+      final box = await open(c);
+      box.write('a', 1);
+      await box.flush();
+      final blocked = block('$c$ext');
+      await Future<void>.delayed(const Duration(milliseconds: 800)); // it fails
+      expect(file('$c.osslog').lengthSync(), greaterThan(21));
+      blocked.deleteSync();
+      await folded(c);
+      expect(file('$c.ossbak').readAsBytesSync(), file('$c.oss').readAsBytesSync());
+      expect(await reopenedValue(box, c, 'a'), 1);
+    });
+  }
+
+  test('Windows: a save waits for a file that is open for a moment', () async {
+    final box = await open('win_open');
+    // Without sharing "delete", so it cannot be replaced until it is closed.
+    final other = file('win_open.oss').openSync();
+    final saved = box.write('big', 'x' * 200000).then((_) => box.flush());
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    other.closeSync();
+    await saved;
+    expect(await reopenedValue(box, 'win_open', 'big'), 'x' * 200000);
+  }, skip: Platform.isWindows ? false : 'other systems replace open files');
 
   group('listeners', () {
     test('a listener that corrects the value: the correction is saved', () async {
@@ -162,12 +200,14 @@ void main() {
       final box = await open('l_throw');
       box.write('gone', 1);
       await box.flush();
+      final before = file('l_throw.oss').readAsBytesSync();
       box.listen(() => throw StateError('listener'));
       expect(() => box.write('a', 1), throwsStateError);
       expect(() => box.remove('gone'), throwsStateError);
       expect(() => box.writeAll({'b': 2, 'c': 3}), throwsStateError);
       // Not flush() or close(): the save must have been scheduled.
-      await Future<void>.delayed(_idle);
+      await newSnapshot('l_throw', before);
+      await folded('l_throw');
       for (final ext in ['.oss', '.ossbak', '.osslog']) {
         file('l_throw$ext').copySync(file('l_throw_copy$ext').path);
       }
