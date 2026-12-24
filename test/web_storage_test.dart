@@ -236,4 +236,14 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 200));
     expect(stored('web_throw'), isNot(before));
   });
+
+  test('a write made before init finished throws', () async {
+    final opening = OrcaSecureStorage.init(container: 'web_early', password: 'pw');
+    final box = OrcaSecureStorage(container: 'web_early');
+    expect(() => box.write('a', 1), throwsStateError);
+    expect(() => box.flush(), throwsStateError);
+    await opening;
+    await box.write('a', 1);
+    expect(box.read('a'), 1);
+  });
 }

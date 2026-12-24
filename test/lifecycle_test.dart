@@ -62,6 +62,42 @@ void main() {
     });
   });
 
+  test('changes made before init finished throw and are not half stored', () async {
+    final first = await open('early');
+    await first.write('stored', 1);
+    await first.close();
+
+    final opening = open('early'); // not awaited
+    final box = OrcaSecureStorage(container: 'early');
+    final notOpen = throwsA(
+        isA<StateError>().having((e) => e.message, 'message', contains('not open yet')));
+    expect(() => box.write('a', 1), notOpen);
+    expect(() => box.writeInMemory('a', 1), notOpen);
+    expect(() => box.writeAll({'a': 1}), notOpen);
+    expect(() => box.writeIfNull('a', 1), notOpen);
+    expect(() => box.remove('stored'), notOpen);
+    expect(() => box.erase(), notOpen);
+    expect(() => box.save(), notOpen);
+    expect(() => box.flush(), notOpen);
+
+    await opening;
+    expect(box.read('stored'), 1);
+    expect(box.containsKey('a'), isFalse);
+    box.write('a', 2);
+    await box.close();
+    final again = await open('early');
+    expect(again.read('a'), 2);
+    await again.close();
+  });
+
+  test('close() before init finished waits for it', () async {
+    final opening = open('early_close');
+    final box = OrcaSecureStorage(container: 'early_close');
+    await box.close();
+    expect(await opening.then((_) => true, onError: (_) => true), isTrue);
+    expect(() => box.write('a', 1), throwsStateError);
+  });
+
   group('close', () {
     test('saves pending writes; init opens the container again', () async {
       final box = await open('close_save');

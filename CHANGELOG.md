@@ -1,4 +1,5 @@
 ## [Unreleased]
+- **Fix: a write made before `init` finished was silently lost.** Loading the stored data replaced it. Writing, removing, erasing, `save` and `flush` now throw a `StateError` until `init` (or `initStorage`) completes, so a missing `await` is noticed. Reads are unchanged.
 - **Fix: a failed fold of the change log is tried again.** When writes pause, the log is folded into a new snapshot. If that failed once (disk full, a file briefly in use), it was not tried again until the next save, the app going to the background or the next open; no data was lost, but the log stayed. It is now retried after 1, 2, 4, 8, 16 and 32 seconds.
 - **Windows: replacing a file that another program has open for a moment** (a virus scanner, for example) is retried for up to about 0.6 seconds instead of failing the save.
 
