@@ -1,4 +1,4 @@
-## [Unreleased]
+## [2.7.0]
 - **New: `readList<T>()`.** Reads a list with its element type, also after a restart, when `read<List<T>>` throws because a list loaded from disk is a `List<dynamic>`.
 - **Fix: a temporary file error while opening no longer empties the container.** When the files could not be read or written at that moment (no permission, locked, disk full), `init` succeeded with an empty container, and the next save could replace the stored data for good. `init` now throws the `FileSystemException` and leaves the data as it is, so it can be retried. If only the change log cannot be written, the container opens with its data and `flush` reports the error. The same goes for converting 1.x and get_storage files, and for a conversion on the web that does not fit in `localStorage`. Damaged files and wrong keys are handled as before.
 - **Fix: `flush()` could wait forever.** If the snapshot written right after opening failed (disk full), the background isolate ended and later saves were never answered. It now keeps running and tries again with the next save.
