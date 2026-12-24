@@ -211,4 +211,29 @@ void main() {
     expect(heard, isNull);
     await box.close();
   });
+
+  test('an encrypted value opened without its key is refused and kept', () async {
+    await OrcaSecureStorage.init(container: 'web_nokey', password: 'pw');
+    final box = OrcaSecureStorage(container: 'web_nokey');
+    await box.write('a', 1);
+    await box.close();
+    final before = stored('web_nokey');
+    expect(() => OrcaSecureStorage(container: 'web_nokey'), throwsStateError);
+    await expectLater(OrcaSecureStorage.init(container: 'web_nokey'), throwsStateError);
+    expect(stored('web_nokey'), before);
+    await OrcaSecureStorage.init(container: 'web_nokey', password: 'pw');
+    expect(OrcaSecureStorage(container: 'web_nokey').read('a'), 1);
+  });
+
+  test('a listener that throws does not stop the save or the rest of a batch', () async {
+    await OrcaSecureStorage.init(container: 'web_throw', password: 'pw');
+    final box = OrcaSecureStorage(container: 'web_throw');
+    final stop = box.listen(() => throw StateError('listener'));
+    final before = stored('web_throw');
+    expect(() => box.writeAll({'a': 1, 'b': 2}), throwsStateError);
+    stop();
+    expect([box.read('a'), box.read('b')], [1, 2]);
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(stored('web_throw'), isNot(before));
+  });
 }

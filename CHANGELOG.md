@@ -1,5 +1,11 @@
-## [Unreleased]
+## [2.7.0]
 - **New: `readList<T>()`.** Reads a list with its element type, also after a restart, when `read<List<T>>` throws because a list loaded from disk is a `List<dynamic>`.
+- **Fix: a temporary file error while opening no longer empties the container.** When the files could not be read or written at that moment (no permission, locked, disk full), `init` succeeded with an empty container, and the next save could replace the stored data for good. `init` now throws the `FileSystemException` and leaves the data as it is, so it can be retried. If only the change log cannot be written, the container opens with its data and `flush` reports the error. The same goes for converting 1.x and get_storage files, and for a conversion on the web that does not fit in `localStorage`. Damaged files and wrong keys are handled as before.
+- **Fix: `flush()` could wait forever.** If the snapshot written right after opening failed (disk full), the background isolate ended and later saves were never answered. It now keeps running and tries again with the next save.
+- **Fix: a confirmed save could be lost.** When a snapshot was written but its backup was not, later changes went to the old change log, which the next open ignored if the app was killed before the next snapshot. The next save now writes a new snapshot instead.
+- **Fix: listeners that write or throw.** A listener that wrote the same key again had its value replaced on disk by the original one; a listener that threw stopped the change (and the rest of a `writeAll`) from being saved; a value written by a listener during `erase()` was not saved. Changes are now recorded before listeners are called. `writeAll` stores the whole batch before the first notification.
+- **Fix: an encrypted container is no longer reopened unencrypted.** Opening one with neither its key nor its password set the encrypted file aside and went on in plain text. `init` now throws a `StateError` and leaves the file as it is, and `OrcaSecureStorage()` throws a `StateError` for an encrypted container that was closed, until `init` opens it again.
+- **Fix: `init` sets up the Flutter binding**, as it was meant to: calling `WidgetsFlutterBinding.ensureInitialized()` first is no longer needed for it. Not in background isolates, which cannot have one.
 - Example: the container is opened with a random key kept in the Keychain or Keystore, not a password written in the code.
 
 ## [2.6.4]

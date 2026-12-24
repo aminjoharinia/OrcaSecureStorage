@@ -4,11 +4,11 @@ import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
 import 'package:webcrypto/webcrypto.dart' show fillRandomBytes;
 
+import 'binding.dart';
 import 'codec.dart';
 import 'durability.dart';
 import 'exceptions.dart';
 import 'log.dart';
-import 'sdk/flutter.dart' if (dart.library.ui) 'sdk/dart.dart';
 import 'storage/html.dart' if (dart.library.io) 'storage/io.dart';
 import 'value.dart';
 
@@ -71,6 +71,13 @@ class OrcaSecureStorage {
       }
       return open;
     }
+    if (password == null &&
+        encryptionKey == null &&
+        _closedEncrypted.contains((container, path))) {
+      throw StateError('Container "$container" was closed. Open it again with '
+          'OrcaSecureStorage.init and its encryptionKey or password; without '
+          'them it would be stored unencrypted.');
+    }
     final instance = OrcaSecureStorage._internal(container, path, initialData,
         password, migrateUnencrypted, encryptionKey, durability ?? Durability.fsync);
     instance._concrete.keepWrittenObjects = keepWrittenObjects ?? true;
@@ -125,6 +132,10 @@ class OrcaSecureStorage {
 
   static final Map<String, OrcaSecureStorage> _sync = {};
 
+  /// (container, path) of the encrypted containers closed here: code still
+  /// calling `OrcaSecureStorage()` for one must not open it unencrypted.
+  static final Set<(String, String?)> _closedEncrypted = {};
+
   // The arguments the container was opened with.
   final String? _password;
   final List<int>? _key;
@@ -146,7 +157,10 @@ class OrcaSecureStorage {
   /// (an app released with get_secure_storage 1.x), keep passing both.
   ///
   /// Files from 1.x are detected and rewritten in the current format when
-  /// opened. If the container has no current file and its 1.x file is
+  /// opened. An encrypted file opened with neither a [password] nor an
+  /// [encryptionKey] throws a [StateError] and is left as it is, and a file
+  /// that cannot be read or written at the moment throws too; init can then
+  /// be called again. If the container has no current file and its 1.x file is
   /// encrypted but no [password] was given, this throws a
   /// [LegacyPasswordRequiredException] and writes nothing, so the 1.x file
   /// can still be converted by a later call with the password. When encrypted, a file that is not encrypted is rejected
@@ -168,7 +182,9 @@ class OrcaSecureStorage {
       bool migrateUnencrypted = false,
       Durability? durability,
       bool? keepWrittenObjects}) {
-    initImpl();
+    ensureBinding();
+    // An explicit init decides anew whether the container is encrypted.
+    _closedEncrypted.remove((container, null));
     return OrcaSecureStorage(
             container: container,
             password: password,
@@ -230,6 +246,11 @@ class OrcaSecureStorage {
     _closed = true;
     final name = _concrete.fileName;
     if (identical(_sync[name], this)) _sync.remove(name);
+    if (_password != null || _key != null) {
+      _closedEncrypted.add((name, _path));
+    } else {
+      _closedEncrypted.remove((name, _path));
+    }
     _keyListeners.clear();
     _concrete.subject.dispose();
   }
@@ -327,8 +348,8 @@ class OrcaSecureStorage {
   /// that cannot be converted throws a [JsonUnsupportedObjectError] right
   /// away and nothing is stored.
   Future<void> write(String key, dynamic value) {
-    writeInMemory(key, value);
-    return _tryFlush();
+    _checkWritable();
+    return _saveAfter(() => _concrete.write(key, value));
   }
 
   /// Writes every entry of [values], as [write] does for one, saved
@@ -340,8 +361,7 @@ class OrcaSecureStorage {
   /// JSON, a [JsonUnsupportedObjectError] is thrown and nothing is stored.
   Future<void> writeAll(Map<String, dynamic> values) {
     _checkWritable();
-    _concrete.writeAll(values);
-    return _tryFlush();
+    return _saveAfter(() => _concrete.writeAll(values));
   }
 
   /// Like [write], without saving. Throws the same way for a value that
@@ -360,15 +380,13 @@ class OrcaSecureStorage {
   /// remove data from container by key
   Future<void> remove(String key) {
     _checkWritable();
-    _concrete.remove(key);
-    return _tryFlush();
+    return _saveAfter(() => _concrete.remove(key));
   }
 
   /// clear all data on your container
   Future<void> erase() {
     _checkWritable();
-    _concrete.clear();
-    return _tryFlush();
+    return _saveAfter(_concrete.clear);
   }
 
   /// Persists the container. Unlike [write], this re-encodes every key, so
@@ -406,6 +424,17 @@ class OrcaSecureStorage {
       _saveError = null;
       Error.throwWithStackTrace(error.$1, error.$2);
     }
+  }
+
+  /// Makes a change and schedules its save, also when a listener throws: the
+  /// change was made before listeners were called.
+  Future<void> _saveAfter(void Function() change) {
+    try {
+      change();
+    } finally {
+      _tryFlush();
+    }
+    return Future<void>.value();
   }
 
   bool _saveScheduled = false;

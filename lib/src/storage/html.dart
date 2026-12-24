@@ -156,7 +156,7 @@ class StorageImpl {
     if (await _exists()) {
       try {
         await _readFromStorage();
-      } on LegacyPasswordRequiredException {
+      } catch (_) {
         _lifecycle?.dispose();
         _lifecycle = null;
         rethrow;
@@ -182,7 +182,14 @@ class StorageImpl {
     for (final v in values.values) {
       json.encode(v);
     }
-    values.forEach(write);
+    // Store everything before notifying: a listener that throws must not
+    // leave part of the batch out.
+    _dirty = true;
+    final data = subject.value!..addAll(values);
+    values.forEach((key, value) {
+      // Skip a key that a listener has changed since; it was notified then.
+      if (identical(data[key], value)) subject.changeValue(key, value);
+    });
   }
 
   void write(String key, dynamic value) {
@@ -216,24 +223,21 @@ class StorageImpl {
       return;
     }
     final isCurrent = dataValue.startsWith(_prefix);
+    final DecodedDocument doc;
     try {
       final bytes = isCurrent
           ? base64.decode(dataValue.substring(_prefix.length))
           : utf8.encode(dataValue); // 1.x: JSON text
-      final doc = await _codec.decode(bytes);
+      doc = await _codec.decode(bytes);
       subject.value = json.decode(doc.plaintext) as Map<String, dynamic>;
-      if (doc.needsRewrite || legacyKey != fileName) {
-        // Leave the 1.x value in place: under its own key, or copied to
-        // '<container>.gs' when the converted value replaces it.
-        if (!isCurrent && legacyKey == fileName) {
-          localStorage.setItem('$fileName.gs', dataValue);
-        }
-        await _writeToStorage(subject.value!);
-      }
     } on LegacyPasswordMissing {
       // A 1.x value that only the password can read: write nothing, so a
       // later open with the password still converts it.
       throw LegacyPasswordRequiredException(fileName, legacyKey);
+    } on EncryptedFileWithoutKey {
+      // Starting empty would go on unencrypted.
+      throw StateError('The container "$fileName" is encrypted. Pass its '
+          'encryptionKey or password to init.');
     } catch (e) {
       // Keep the unreadable value instead of destroying it, then start empty.
       logError('Can not read box $fileName ($e)');
@@ -241,6 +245,17 @@ class StorageImpl {
         localStorage.setItem('$fileName.rejected', dataValue);
       }
       subject.value = <String, dynamic>{};
+      await _writeToStorage(subject.value!);
+      return;
+    }
+    // Outside the try: a conversion that cannot be stored (quota) fails the
+    // open and leaves the value as it is, instead of starting empty.
+    if (doc.needsRewrite || legacyKey != fileName) {
+      // Leave the 1.x value in place: under its own key, or copied to
+      // '<container>.gs' when the converted value replaces it.
+      if (!isCurrent && legacyKey == fileName) {
+        localStorage.setItem('$fileName.gs', dataValue);
+      }
       await _writeToStorage(subject.value!);
     }
   }

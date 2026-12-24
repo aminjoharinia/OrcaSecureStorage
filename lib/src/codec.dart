@@ -66,6 +66,13 @@ class LegacyPasswordMissing extends StorageRejectedException {
   LegacyPasswordMissing() : super('1.x encrypted file; pass the password to read it');
 }
 
+/// An encrypted file was opened with neither a password nor a key. Unlike a
+/// wrong key, this is refused instead of starting empty: the container would
+/// go on unencrypted.
+class EncryptedFileWithoutKey extends StorageRejectedException {
+  EncryptedFileWithoutKey() : super('file is encrypted but no password or key was given');
+}
+
 /// The plaintext of a decoded file and whether the file should be rewritten
 /// in the current format (it was 1.x, or its encryption differs from config).
 class DecodedDocument {
@@ -287,7 +294,7 @@ class StorageCodec {
     List<int> payload;
     if (encrypted) {
       if (!config.encrypted) {
-        throw StorageRejectedException('file is encrypted but no password or key was given');
+        throw EncryptedFileWithoutKey();
       }
       final kdf = r.byte();
       final iterations = r.u32();
