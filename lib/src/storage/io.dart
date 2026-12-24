@@ -49,12 +49,13 @@ class StorageImpl {
 
   void clear() {
     final removed = erasedChanges(subject.value!.keys);
-    subject
-      ..value!.clear()
-      ..changeValues(removed);
+    subject.value!.clear();
     _dirty.clear();
     _encoded.clear();
     _cleared = true;
+    // Listeners last, here and below: they may write (even the same key) or
+    // throw, and the change must be recorded before that.
+    subject.changeValues(removed);
   }
 
   /// Re-encode every key on the next flush, catching values that were
@@ -66,6 +67,8 @@ class StorageImpl {
   Future<void> flush() async {
     final reset = _fullResync || _cleared;
     if (!reset && _dirty.isEmpty) return;
+    // Nobody would answer; the changes stay marked as unsaved.
+    if (_workerGone) throw Exception('OrcaSecureStorage worker stopped');
     final data = subject.value!;
     // A full resync re-encodes every value, catching changes made in place.
     final full = _fullResync;
@@ -213,6 +216,7 @@ class StorageImpl {
     for (final warning in result.warnings) {
       logError(warning);
     }
+    if (result.error case final error?) throw error;
     if (result.legacyPasswordRequired case final legacy?) {
       // The worker wrote nothing and stopped; open nothing either.
       throw LegacyPasswordRequiredException(fileName, legacy);
@@ -265,7 +269,7 @@ class StorageImpl {
       final id = _nextId++;
       final done = Completer<void>();
       _pending[id] = done;
-    _replies?.keepIsolateAlive = true;
+      _replies?.keepIsolateAlive = true;
       worker.send(CloseRequest(id));
       try {
         await done.future;
@@ -358,7 +362,7 @@ class StorageImpl {
 
   void _compactNow() {
     final worker = _worker;
-    if (worker == null) return;
+    if (worker == null || _workerGone) return;
     final id = _nextId++;
     final done = Completer<void>();
     _pending[id] = done;
@@ -368,11 +372,10 @@ class StorageImpl {
   }
 
   void remove(String key) {
-    subject
-      ..value!.remove(key)
-      ..changeValue(key, null);
+    subject.value!.remove(key);
     _dirty.add(key);
     _encoded.remove(key);
+    subject.changeValue(key, null);
   }
 
   /// False: written values are kept as their JSON text ([RawJson]) and
@@ -382,6 +385,7 @@ class StorageImpl {
   void write(String key, dynamic value) {
     final encoded = json.encode(value); // throws before anything changes
     _store(key, value, encoded, asText: !keepWrittenObjects);
+    subject.changeValue(key, value);
   }
 
   /// Every value as text, see `OrcaSecureStorage.writeAll`.
@@ -389,13 +393,17 @@ class StorageImpl {
     // Encode everything first: a value that cannot be encoded throws
     // before anything is stored.
     final encoded = {for (final e in values.entries) e.key: json.encode(e.value)};
+    // Store everything before notifying: a listener that throws must not
+    // leave part of the batch out.
     values.forEach((key, value) => _store(key, value, encoded[key]!, asText: true));
+    values.forEach((key, value) {
+      // Skip a key that a listener has changed since; it was notified then.
+      if (identical(_encoded[key], encoded[key])) subject.changeValue(key, value);
+    });
   }
 
   void _store(String key, dynamic value, String encoded, {required bool asText}) {
-    subject
-      ..value![key] = asText ? RawJson(encoded) : value
-      ..changeValue(key, value);
+    subject.value![key] = asText ? RawJson(encoded) : value;
     _dirty.add(key);
     _encoded[key] = encoded;
   }

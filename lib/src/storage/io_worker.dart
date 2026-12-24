@@ -6,6 +6,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import '../codec.dart';
+import '../log.dart';
 
 // One long-lived isolate per container. It owns the files and a cache of each
 // top-level value's JSON, so a write only sends the changed keys' JSON from
@@ -31,6 +32,9 @@ import '../codec.dart';
 //   applied again.
 // - If the snapshot is unreadable, the backup is used with the log that
 //   belongs to it.
+// - A file that cannot be read or written right now (locked, no permission,
+//   disk full) is not a damaged one: opening fails and can be retried, the
+//   container never starts empty because of it.
 // - Nothing is deleted on a failure: unreadable snapshots, backups and logs
 //   are copied to `.rejected` files (up to five each) before the container
 //   starts over. A copy identical to one already kept is not made again, and
@@ -77,13 +81,18 @@ class WorkerInit {
 
 /// First message from the worker.
 class WorkerReady {
-  WorkerReady(this.port, this.hasData, this.warnings, [this.legacyPasswordRequired]);
+  WorkerReady(this.port, this.hasData, this.warnings,
+      {this.legacyPasswordRequired, this.error});
   final SendPort port;
 
   /// The 1.x file that could not be read because no password was given, when
   /// that left the container without data. The worker then writes nothing
   /// and stops, and the container is not opened.
   final String? legacyPasswordRequired;
+
+  /// Why the container could not be opened. The worker then stops, and
+  /// `init` throws this.
+  final Object? error;
 
   /// Whether a stored container was found. Its contents follow as a
   /// [LoadedData] message; false when there is no file yet.
@@ -167,11 +176,22 @@ Future<void> storageWorkerMain(WorkerInit init) async {
   try {
     document = await worker.load(warnings);
   } catch (e) {
-    warnings.add('Could not load ${init.mainPath}: $e');
-    document = '{}';
+    // Never go on with an empty container: its first save would replace the
+    // stored data, which may be readable next time.
+    worker.shutdown();
+    port.close();
+    init.replyTo.send(WorkerReady(port.sendPort, false, warnings,
+        error: switch (e) {
+          FileSystemException() => e,
+          EncryptedFileWithoutKey() => StateError('The container ${init.mainPath} '
+              'is encrypted. Pass its encryptionKey or password to init.'),
+          _ => Exception('Could not open ${init.mainPath}: $e'),
+        }));
+    return;
   }
   final needsPassword = document == null ? worker.legacyPasswordMissing : null;
-  init.replyTo.send(WorkerReady(port.sendPort, document != null, warnings, needsPassword));
+  init.replyTo.send(WorkerReady(port.sendPort, document != null, warnings,
+      legacyPasswordRequired: needsPassword));
   if (needsPassword != null) {
     // Nothing was written; stop without creating any file.
     port.close();
@@ -280,39 +300,49 @@ class _Worker {
       return _convertLegacy(warnings);
     }
 
+    FileSystemException? mainUnreadable;
     if (hasMain) {
+      _Snapshot? snapshot;
       try {
-        final snapshot = await _readSnapshot(main);
-        final replay = await _replayLog(snapshot, warnings, fromBackup: false);
-        _cache
-          ..clear()
-          ..addAll(snapshot.values);
-        if (snapshot.needsRewrite) {
-          // Old format or different encryption (e.g. password -> key):
-          // convert before init() returns, so the next start can rely on it.
-          await _compact();
-        } else if (replay) {
-          // Snapshot + log on disk are complete and durable; fold the log
-          // into a new snapshot right after replying (afterLoad).
-          _compactAfterLoad = true;
-        } else {
-          await _resetLog(snapshot.fingerprint, snapshot.length);
-        }
-        return replay ? assembleDocument(_cache) : (snapshot.compressed ?? snapshot.text);
+        snapshot = await _readSnapshot(main);
+      } on EncryptedFileWithoutKey {
+        rethrow;
+      } on FileSystemException catch (e) {
+        mainUnreadable = e;
+        warnings.add('Could not read ${main.path}, trying the backup ($e)');
       } catch (e) {
         warnings.add('Corrupted box, recovering backup file ($e)');
       }
+      if (snapshot != null) return _openSnapshot(snapshot, warnings);
+    }
+
+    // The main file may be fine and only unreadable for now. The backup can
+    // stand in for it only if the log belongs to the backup: then the main
+    // file holds nothing that these two do not.
+    if (mainUnreadable != null && !(hasBackup && await _logBelongsTo(backup))) {
+      throw mainUnreadable;
     }
 
     _cache.clear();
+    _Snapshot? snapshot;
     try {
-      final snapshot = await _readSnapshot(backup);
+      snapshot = await _readSnapshot(backup);
+    } on EncryptedFileWithoutKey {
+      rethrow;
+    } on FileSystemException {
+      // No backup, or it is unreadable for now, which is no reason to start
+      // empty.
+      if (hasBackup) rethrow;
+    } catch (e) {
+      warnings.add('Can not recover Corrupted box ($e)');
+    }
+    if (snapshot != null) {
       await _replayLog(snapshot, warnings, fromBackup: true);
       _cache.addAll(snapshot.values);
-    } catch (e) {
+    } else {
+      if (mainUnreadable != null) throw mainUnreadable;
       // Nothing usable. Keep the files aside instead of destroying them, then
       // start empty like get_storage does.
-      warnings.add('Can not recover Corrupted box ($e)');
       if (hasMain) {
         final kept = _keepAside(main, warnings);
         warnings.add('Previous file kept as $kept');
@@ -329,6 +359,42 @@ class _Worker {
     }
     await _compact();
     return assembleDocument(_cache);
+  }
+
+  /// Fills the cache from the main [snapshot] and its log; returns what
+  /// [load] returns.
+  Future<Object> _openSnapshot(_Snapshot snapshot, List<String> warnings) async {
+    final replay = await _replayLog(snapshot, warnings, fromBackup: false);
+    _cache
+      ..clear()
+      ..addAll(snapshot.values);
+    if (snapshot.needsRewrite) {
+      // Old format or different encryption (e.g. password -> key):
+      // convert before init() returns, so the next start can rely on it.
+      await _compact();
+    } else if (replay) {
+      // Snapshot + log on disk are complete and durable; fold the log
+      // into a new snapshot right after replying (afterLoad).
+      _compactAfterLoad = true;
+    } else {
+      try {
+        await _resetLog(snapshot.fingerprint, snapshot.length);
+      } on FileSystemException catch (e) {
+        // The data is complete, so it can be read (e.g. on a full disk).
+        // Without a log, the next save writes a snapshot, or reports why not.
+        warnings.add('Could not start a change log ($e)');
+      }
+    }
+    return replay ? assembleDocument(_cache) : (snapshot.compressed ?? snapshot.text);
+  }
+
+  /// Whether the change log on disk was started for the snapshot in [file].
+  Future<bool> _logBelongsTo(File file) async {
+    final log = File(init.logPath);
+    if (!log.existsSync()) return false;
+    final fingerprint = _codec.readLogHeader(await log.readAsBytes());
+    return fingerprint != null &&
+        _sameBytes(fingerprint, await StorageCodec.fingerprintOf(await file.readAsBytes()));
   }
 
   static bool _hasData(File file) => file.existsSync() && file.lengthSync() > 0;
@@ -352,6 +418,10 @@ class _Worker {
           return snapshot.text;
         } on LegacyPasswordMissing {
           legacyPasswordMissing ??= file.path;
+        } on FileSystemException {
+          // Unreadable for now, or the converted file could not be written.
+          // Starting empty would hide the 1.x file from every later open.
+          rethrow;
         } catch (e) {
           warnings.add('Could not read ${file.path}, left untouched ($e)');
         }
@@ -521,7 +591,13 @@ class _Worker {
   Future<void> afterLoad() async {
     if (_compactAfterLoad) {
       _compactAfterLoad = false;
-      await _compact();
+      try {
+        await _compact();
+      } catch (e) {
+        // Snapshot + log are still complete on disk, and the next save tries
+        // again. Uncaught, this would end the worker.
+        logError('Could not write a snapshot of ${init.mainPath} ($e)');
+      }
     }
   }
 
@@ -627,6 +703,10 @@ class _Worker {
     _idle?.cancel();
     final bytes = await _codec.encodeDocument(_cache);
     await _atomicWrite(init.mainPath, bytes);
+    // The log belongs to the previous snapshot from here on: a record added
+    // to it would be ignored when opening. If a step below fails, the next
+    // save finds no log and writes a snapshot.
+    _closeLog();
     await _atomicWrite(init.backupPath, bytes);
     await _resetLog(await StorageCodec.fingerprintOf(bytes), bytes.length);
   }

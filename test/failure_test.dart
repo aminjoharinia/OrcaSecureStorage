@@ -1,0 +1,236 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:orca_secure_storage/orca_secure_storage.dart';
+
+import 'utils/temp_dir.dart';
+
+// Files that cannot be read or written for a while, listeners that write or
+// throw, and containers used without their key.
+
+final _key = List<int>.generate(32, (i) => i * 5 + 2);
+const _idle = Duration(milliseconds: 700); // > the 300 ms idle delay
+const _limit = Duration(seconds: 10); // for a save that must not hang
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory dir;
+
+  setUpAll(() {
+    dir = Directory.systemTemp.createTempSync('oss_failure_test');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('plugins.flutter.io/path_provider'),
+      (call) async => call.method == 'getApplicationDocumentsDirectory' ? dir.path : null,
+    );
+  });
+  tearDownAll(() => deleteTempDir(dir));
+
+  File file(String name) => File('${dir.path}/$name');
+
+  // Every file is written through '<name>.tmp': a folder with that name makes
+  // writing it fail, like a full disk, until the folder is deleted.
+  Directory block(String name) => Directory('${dir.path}/$name.tmp')..createSync();
+
+  Future<OrcaSecureStorage> open(String c) async {
+    await OrcaSecureStorage.init(container: c, encryptionKey: _key);
+    return OrcaSecureStorage(container: c);
+  }
+
+  /// A closed container holding token = abc, in its snapshot (an empty log).
+  Future<void> stored(String c) async {
+    final box = await open(c);
+    box.write('token', 'abc');
+    await box.flush();
+    await Future<void>.delayed(_idle);
+    await box.close();
+  }
+
+  Future<Object?> reopenedValue(OrcaSecureStorage box, String c, String key) async {
+    await box.close();
+    final again = await open(c);
+    final value = again.read(key);
+    await again.close();
+    return value;
+  }
+
+  group('a temporary file error while opening', () {
+    test('unreadable files: init throws, nothing is replaced, a retry works', () async {
+      await stored('unreadable');
+      final files = [file('unreadable.oss').path, file('unreadable.ossbak').path];
+      Process.runSync('chmod', ['000', ...files]);
+      await expectLater(open('unreadable'), throwsA(isA<FileSystemException>()));
+      Process.runSync('chmod', ['600', ...files]);
+      final box = await open('unreadable');
+      expect(box.read('token'), 'abc');
+      await box.close();
+    }, skip: Platform.isWindows ? 'needs chmod' : false);
+
+    test('only the main file unreadable: the backup is used if it is as new', () async {
+      await stored('main_only');
+      Process.runSync('chmod', ['000', file('main_only.oss').path]);
+      final box = await open('main_only');
+      expect(box.read('token'), 'abc');
+      await box.close();
+
+      // A log that belongs to another snapshot: the backup may be older.
+      await stored('main_newer');
+      await stored('other');
+      file('other.osslog').copySync(file('main_newer.osslog').path);
+      Process.runSync('chmod', ['000', file('main_newer.oss').path]);
+      await expectLater(open('main_newer'), throwsA(isA<FileSystemException>()));
+      Process.runSync('chmod', ['600', file('main_newer.oss').path]);
+      final again = await open('main_newer');
+      expect(again.read('token'), 'abc');
+      await again.close();
+    }, skip: Platform.isWindows ? 'needs chmod' : false);
+
+    test('the log cannot be written: the data is there, flush reports it', () async {
+      await stored('nolog');
+      final blocked = block('nolog.osslog');
+      final box = await open('nolog');
+      expect(box.read('token'), 'abc');
+      box.write('b', 1);
+      await expectLater(box.flush().timeout(_limit), throwsException);
+      blocked.deleteSync();
+      await box.flush().timeout(_limit);
+      expect(await reopenedValue(box, 'nolog', 'b'), 1);
+    });
+
+    test('a 1.x file that cannot be converted now is converted later', () async {
+      file('conv.gs').writeAsStringSync('{"old":"yes"}');
+      final blocked = block('conv.oss');
+      Future<bool> init() => OrcaSecureStorage.init(
+          container: 'conv', encryptionKey: _key, migrateUnencrypted: true);
+      await expectLater(init(), throwsA(isA<FileSystemException>()));
+      blocked.deleteSync();
+      await init();
+      final box = OrcaSecureStorage(container: 'conv');
+      expect(box.read('old'), 'yes');
+      await box.close();
+    });
+  });
+
+  test('a failed snapshot right after opening does not stop later saves', () async {
+    final first = await open('after_load');
+    first.write('one', 1);
+    await first.flush();
+    await first.close(); // leaves a change in the log, folded on the next open
+    final blocked = block('after_load.oss');
+    final box = await open('after_load');
+    expect(box.read('one'), 1);
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    blocked.deleteSync();
+    box.write('two', 2);
+    await box.flush().timeout(_limit);
+    expect(await reopenedValue(box, 'after_load', 'two'), 2);
+  });
+
+  test('a save confirmed after a failed backup survives a crash', () async {
+    final box = await open('backup_fail');
+    await box.flush();
+    final blocked = block('backup_fail.ossbak');
+    box.write('two', 2);
+    await box.flush();
+    await Future<void>.delayed(_idle); // snapshot written, its backup not
+    blocked.deleteSync();
+    box.write('three', 3);
+    await box.flush();
+    // The app is killed here.
+    for (final ext in ['.oss', '.ossbak', '.osslog']) {
+      file('backup_fail$ext').copySync(file('crashed$ext').path);
+    }
+    final crashed = await open('crashed');
+    expect(crashed.read('two'), 2);
+    expect(crashed.read('three'), 3);
+    await crashed.close();
+    await box.close();
+  });
+
+  group('listeners', () {
+    test('a listener that corrects the value: the correction is saved', () async {
+      final box = await open('l_same');
+      box.listenKey('name', (v) {
+        if (v == ' Sara ') box.write('name', 'Sara');
+      });
+      box.write('name', ' Sara ');
+      expect(box.read('name'), 'Sara');
+      expect(await reopenedValue(box, 'l_same', 'name'), 'Sara');
+    });
+
+    test('a listener that throws: the changes are saved without another write', () async {
+      final box = await open('l_throw');
+      box.write('gone', 1);
+      await box.flush();
+      box.listen(() => throw StateError('listener'));
+      expect(() => box.write('a', 1), throwsStateError);
+      expect(() => box.remove('gone'), throwsStateError);
+      expect(() => box.writeAll({'b': 2, 'c': 3}), throwsStateError);
+      // Not flush() or close(): the save must have been scheduled.
+      await Future<void>.delayed(_idle);
+      for (final ext in ['.oss', '.ossbak', '.osslog']) {
+        file('l_throw$ext').copySync(file('l_throw_copy$ext').path);
+      }
+      final copy = await open('l_throw_copy');
+      expect([for (final k in ['a', 'b', 'c', 'gone']) copy.read(k)], [1, 2, 3, null]);
+      await copy.close();
+      await box.close();
+    });
+
+    test('a listener that writes during erase: its value is saved', () async {
+      final box = await open('l_erase');
+      box.write('x', 1);
+      await box.flush();
+      box.listen(() {
+        if (!box.containsKey('theme')) box.write('theme', 'light');
+      });
+      await box.erase();
+      expect(await reopenedValue(box, 'l_erase', 'theme'), 'light');
+    });
+
+    test('a listener that changes a later key of a writeAll: its value stays', () async {
+      final box = await open('l_all');
+      final heard = <Object?>[];
+      box.listenKey('b', heard.add);
+      box.listenKey('a', (_) => box.write('b', 'listener'));
+      await box.writeAll({'a': 1, 'b': 'batch'});
+      expect(box.read('b'), 'listener');
+      expect(heard, ['listener']);
+      expect(await reopenedValue(box, 'l_all', 'b'), 'listener');
+    });
+  });
+
+  group('an encrypted container without its key', () {
+    test('after close(), OrcaSecureStorage() throws instead of opening it', () async {
+      await stored('nokey');
+      expect(() => OrcaSecureStorage(container: 'nokey'), throwsStateError);
+      final box = await open('nokey');
+      expect(box.read('token'), 'abc');
+      await box.close();
+
+      // Deleted (a logout): a late write must not start a plain one.
+      await OrcaSecureStorage.deleteContainer('nokey');
+      expect(() => OrcaSecureStorage(container: 'nokey').write('a', 1), throwsStateError);
+      // Asking for an unencrypted one with init still works.
+      await OrcaSecureStorage.init(container: 'nokey');
+      await OrcaSecureStorage(container: 'nokey').close();
+    });
+
+    test('init and the constructor refuse the file and leave it as it is', () async {
+      await stored('nokey2');
+      final before = file('nokey2.oss').readAsBytesSync();
+      await expectLater(OrcaSecureStorage.init(container: 'nokey2'), throwsStateError);
+      // Not opened before in this run, as far as the constructor knows.
+      for (final ext in ['.oss', '.ossbak', '.osslog']) {
+        file('nokey2$ext').copySync(file('nokey3$ext').path);
+      }
+      await expectLater(OrcaSecureStorage(container: 'nokey3').initStorage, throwsStateError);
+      expect(file('nokey2.oss').readAsBytesSync(), before);
+      expect(file('nokey3.oss').readAsBytesSync(), before);
+      expect(file('nokey3.oss.rejected').existsSync(), isFalse);
+      final box = await open('nokey3');
+      expect(box.read('token'), 'abc');
+      await box.close();
+    });
+  });
+}

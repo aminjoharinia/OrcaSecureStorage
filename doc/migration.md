@@ -53,7 +53,13 @@ encrypt it, pass `migrateUnencrypted: true`:
 ```dart
 await OrcaSecureStorage.init(password: 'strongpassword', migrateUnencrypted: true);
 ```
-A `.oss` file that cannot be read (wrong password, tampering) is kept as
+An encrypted `.oss` file opened with neither a password nor a key is refused:
+`init` throws a `StateError` and leaves the file as it is. A file that cannot
+be read or written at the moment (no permission, disk full) makes `init` throw
+a `FileSystemException`, also without changing anything; call `init` again
+later.
+
+A `.oss` file that cannot be accepted (wrong password, tampering) is kept as
 `<container>.oss.rejected` before the container starts empty (with the
 backup as `.ossbak.rejected` when it differs, and the change log as
 `.osslog.rejected`). Up to five copies of each are kept (`.rejected.2` …
