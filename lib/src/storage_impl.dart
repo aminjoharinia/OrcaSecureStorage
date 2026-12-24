@@ -126,6 +126,7 @@ class OrcaSecureStorage {
         if (identical(_sync[key], this)) _sync.remove(key);
         rethrow;
       }
+      _opened = true;
       return true;
     });
   }
@@ -147,7 +148,9 @@ class OrcaSecureStorage {
   @Deprecated('Not used by OrcaSecureStorage any more.')
   final microtask = Microtask();
 
-  /// Start the storage drive. It's important to use await before calling this API, or side effects will occur.
+  /// Opens the container. Await it before using the container: until it
+  /// completes, [write] and every other change, [save] and [flush] throw a
+  /// [StateError], and [read] does not see the stored data.
   ///
   /// Encryption: pass a [password] (the key is derived with PBKDF2, 600,000
   /// iterations, ~40 ms per container when opening), or an [encryptionKey]
@@ -261,8 +264,20 @@ class OrcaSecureStorage {
     }
   }
 
-  void _checkWritable() {
+  // Set once the stored data is loaded. It replaces whatever is in memory, so
+  // a change made before that would be lost.
+  bool _opened = false;
+
+  void _checkOpened() {
     _checkOpen();
+    if (!_opened) {
+      throw StateError('Container "${_concrete.fileName}" is not open yet. '
+          'Await OrcaSecureStorage.init (or initStorage) before writing to it.');
+    }
+  }
+
+  void _checkWritable() {
+    _checkOpened();
     if (_closing != null) {
       throw StateError('Container "${_concrete.fileName}" is closing.');
     }
@@ -404,7 +419,7 @@ class OrcaSecureStorage {
   /// the changes stay in memory and are tried again with the next write or
   /// [flush].
   Future<void> flush() {
-    _checkOpen();
+    _checkOpened();
     return _flushNow();
   }
 
@@ -480,7 +495,7 @@ class OrcaSecureStorage {
     return _concrete.subject;
   }
 
-  /// Start the storage drive. Important: use await before calling this api, or side effects will happen.
+  /// Completes when the container is open; see [init].
   late Future<bool> initStorage;
   Map<String, dynamic>? _initialData;
   /// No longer set: the 1.x key is derived only when a 1.x file is read.
