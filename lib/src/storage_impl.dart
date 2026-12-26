@@ -338,8 +338,8 @@ class OrcaSecureStorage {
   final Map<Function, Function> _keyListeners = <Function, Function>{};
 
   /// Calls [callback] with the new value whenever [key] is written or
-  /// removed, and with null when [erase] removes it. Returns a function that
-  /// removes the listener.
+  /// removed, and with null when [erase] removes it. On the web, also when
+  /// another tab changed it. Returns a function that removes the listener.
   VoidCallback listenKey(String key, ValueSetter callback) {
     _checkOpen();
     listen() {
@@ -417,7 +417,8 @@ class OrcaSecureStorage {
   /// instead of after the usual short delay). Saves anything not saved yet,
   /// including changes whose save failed earlier. Throws if saving fails;
   /// the changes stay in memory and are tried again with the next write or
-  /// [flush].
+  /// [flush]. A value changed in place to something JSON cannot hold makes it
+  /// throw too, until it is corrected or removed; the other keys are saved.
   Future<void> flush() {
     _checkOpened();
     return _flushNow();

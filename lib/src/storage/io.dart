@@ -20,7 +20,7 @@ class StorageImpl {
   final String fileName;
 
   final ValueStorage<Map<String, dynamic>> subject =
-      ValueStorage<Map<String, dynamic>>(<String, dynamic>{});
+      ValueStorage<Map<String, dynamic>>(StoredValues());
 
   //^ Only keys changed since the last flush are re-encoded on this (UI)
   //^ isolate; the worker keeps every other key's JSON and does the joining,
@@ -73,27 +73,54 @@ class StorageImpl {
     // A full resync re-encodes every value, catching changes made in place.
     final full = _fullResync;
     final keys = full ? data.keys : _dirty;
-    final changes = <String, String?>{
-      for (final key in keys)
-        key: !data.containsKey(key)
-            ? null
-            : (full ? null : _encoded[key]) ??
-                switch (data[key]) {
-                  // Never read, so never changed: its stored text is current.
-                  final RawJson raw => raw.json,
-                  final value => json.encode(value),
-                },
-    };
+    final changes = <String, String?>{};
+    // Values changed in place to something JSON cannot hold. They must not
+    // stop the other keys from being saved: they stay as last written, are
+    // tried again with every save, and make this one fail at the end.
+    final bad = <String>{};
+    (Object, StackTrace)? badError;
+    for (final key in keys) {
+      if (!data.containsKey(key)) {
+        changes[key] = null;
+        continue;
+      }
+      final written = _encoded[key];
+      if (!full && written != null) {
+        changes[key] = written;
+        continue;
+      }
+      try {
+        changes[key] = switch (_held(key)) {
+          // Never read, so never changed: its stored text is current.
+          final RawJson raw => raw.json,
+          final value => json.encode(value),
+        };
+      } on JsonUnsupportedObjectError catch (e, s) {
+        bad.add(key);
+        badError ??= (e, s);
+        if (written != null) changes[key] = written;
+      }
+    }
+    // After an erase the worker's old values must go, whatever happens.
+    final keep = _cleared ? const <String>{} : bad;
     _fullResync = false;
     _cleared = false;
-    _dirty.clear();
+    _dirty
+      ..clear()
+      ..addAll(bad);
     _encoded.clear();
 
+    if (reset || changes.isNotEmpty) await _send(reset, changes, keep);
+    if (badError case (final e, final s)?) Error.throwWithStackTrace(e, s);
+  }
+
+  Future<void> _send(
+      bool reset, Map<String, String?> changes, Set<String> keep) async {
     final id = _nextId++;
     final done = Completer<void>();
     _pending[id] = done;
     _replies?.keepIsolateAlive = true;
-    _worker!.send(FlushRequest(id, reset, changes));
+    _worker!.send(FlushRequest(id, reset, changes, keep: keep));
     try {
       await done.future;
     } catch (_) {
@@ -104,22 +131,23 @@ class StorageImpl {
     }
   }
 
-  T? read<T>(String key) {
-    final data = subject.value!;
-    final value = data[key];
-    if (value is! RawJson) return value as T?;
-    // First read: decode it and keep the result, so later reads return the
-    // same object (changes made to it in place are saved by save()).
-    final decoded = json.decode(value.json);
-    data[key] = decoded;
-    return decoded as T?;
-  }
+  // The first read decodes the value and keeps the result ([StoredValues]),
+  // so later reads return the same object (changes made to it in place are
+  // saved by save()).
+  T? read<T>(String key) => subject.value![key] as T?;
+
+  /// The value as it is held, without decoding it: maybe a [RawJson].
+  dynamic _held(String key) => switch (subject.value!) {
+        final StoredValues data => data.held(key),
+        // Replaced through `listenable.value = ...`.
+        final data => data[key],
+      };
 
   /// Decodes every value not read yet, before the whole map is handed out.
   void decodeAll() {
     final data = subject.value!;
     for (final key in data.keys.toList()) {
-      if (data[key] case final RawJson raw) data[key] = json.decode(raw.json);
+      data[key]; // decodes it
     }
   }
 
@@ -139,7 +167,8 @@ class StorageImpl {
 
   Future<void> init(Map<String, dynamic>? initialData, StorageCodecConfig config,
       Durability durability) async {
-    subject.value = initialData ?? <String, dynamic>{};
+    // A copy: the caller's map may be const, and must not change with ours.
+    subject.value = StoredValues({...?initialData});
     final dir = await _dir();
     final main = _file(dir, '.oss');
     final backup = _file(dir, '.ossbak');
@@ -226,10 +255,12 @@ class StorageImpl {
     _watchLifecycle();
 
     if (!result.hasData) {
+      // Refuse initial data that cannot be stored before anything is written.
+      json.encode(subject.value);
       _fullResync = true;
       await flush();
     } else {
-      subject.value = await loaded.future;
+      subject.value = StoredValues(await loaded.future);
     }
     _keepAliveWhileWaiting();
   }
@@ -294,13 +325,20 @@ class StorageImpl {
   //^   isolate answers even while busy, and taken over.
   Future<void> _acquire(String dir) async {
     final lockPath = _file(dir, '.osslock').path;
-    var real = '${Directory(dir).resolveSymbolicLinksSync()}/$fileName';
-    if (Platform.isWindows) real = real.toLowerCase();
-    final name = 'OrcaSecureStorage:$real';
+    final realDir = Directory(dir).resolveSymbolicLinksSync();
+    final name = 'OrcaSecureStorage:'
+        '${Platform.isWindows ? '$realDir/$fileName'.toLowerCase() : '$realDir/${_nameOnDisk(dir)}'}';
     if (!await _claim(name)) {
       throw ContainerInUseException(fileName, lockPath);
     }
-    final file = File(lockPath).openSync(mode: FileMode.append);
+    final RandomAccessFile file;
+    try {
+      file = File(lockPath).openSync(mode: FileMode.append);
+    } catch (_) {
+      // Not opened: a later init must be able to claim it.
+      IsolateNameServer.removePortNameMapping(name);
+      rethrow;
+    }
     try {
       // The first byte, not "to the end": the file stays empty.
       file.lockSync(FileLock.exclusive, 0, 1);
@@ -311,6 +349,29 @@ class StorageImpl {
     }
     _lockFile = file;
     _claimName = name;
+  }
+
+  //^ On a case-insensitive disk (the default on macOS) 'Box' and 'box' are the
+  //^ same files, so they need the same claim: the lowercase name. This depends
+  //^ on the disk, not the system, so ask it, using the lock file. That file is
+  //^ never opened here once it exists: closing it would release a POSIX lock
+  //^ this process already holds on it.
+  String _nameOnDisk(String dir) {
+    final lower = fileName.toLowerCase();
+    if (lower == fileName) return fileName;
+    final lock = _file(dir, '.osslock');
+    if (!lock.existsSync()) {
+      try {
+        lock.createSync(exclusive: true);
+      } on FileSystemException {
+        if (!lock.existsSync()) rethrow; // else: another opener was faster
+      }
+    }
+    final other = _file(dir, '.osslock', lower);
+    return other.existsSync() &&
+            FileSystemEntity.identicalSync(lock.path, other.path)
+        ? lower
+        : fileName;
   }
 
   void _release() {
@@ -403,7 +464,12 @@ class StorageImpl {
   }
 
   void _store(String key, dynamic value, String encoded, {required bool asText}) {
-    subject.value![key] = asText ? RawJson(encoded) : value;
+    final data = subject.value!;
+    data[key] = !asText
+        ? value
+        : data is StoredValues
+            ? RawJson(encoded)
+            : json.decode(encoded); // replaced through `listenable.value = ...`
     _dirty.add(key);
     _encoded[key] = encoded;
   }

@@ -1,11 +1,13 @@
 @TestOn('browser')
 library;
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:orca_secure_storage/orca_secure_storage.dart';
 import 'package:orca_secure_storage/src/codec.dart';
+import 'package:orca_secure_storage/src/storage/web_platform.dart';
 import 'package:web/web.dart' as web;
 
 // flutter test --platform chrome test/web_storage_test.dart
@@ -245,5 +247,313 @@ void main() {
     await opening;
     await box.write('a', 1);
     expect(box.read('a'), 1);
+  });
+
+  group('the default container under its old name', () {
+    final ls = web.window.localStorage;
+    const name = OrcaSecureStorage.defaultContainer;
+    const oldName = OrcaSecureStorage.legacyDefaultContainer;
+    setUp(() => OrcaSecureStorage.deleteContainer(name));
+    tearDown(() => OrcaSecureStorage.deleteContainer(name));
+
+    Future<OrcaSecureStorage> open({String? password}) async {
+      await OrcaSecureStorage.init(password: password);
+      return OrcaSecureStorage();
+    }
+
+    test('is converted, and does not come back after an erase', () async {
+      ls.setItem(oldName, '{"token":"abc"}');
+      var box = await open();
+      expect(box.read('token'), 'abc');
+      expect(ls.getItem(oldName), '{"token":"abc"}', reason: 'left in place');
+      await box.close();
+      box = await open();
+      expect(box.read('token'), 'abc');
+      await box.erase();
+      await box.close();
+      box = await open();
+      expect(box.read('token'), isNull);
+      await box.close();
+    });
+
+    test('an encrypted 1.x value is converted with its password', () async {
+      ls.setItem(oldName,
+          await encodeLegacyDocument(await deriveLegacyKey('pw'), '{"token":"abc"}'));
+      final box = await open(password: 'pw');
+      expect(box.read('token'), 'abc');
+      await box.close();
+    });
+
+    test('is converted when 2.7.1 stored an empty container next to it', () async {
+      final empty = await open();
+      await empty.close();
+      ls.setItem(oldName, '{"token":"abc"}');
+      final box = await open();
+      expect(box.read('token'), 'abc');
+      await box.close();
+    });
+
+    test('never replaces newer data, also once that is removed', () async {
+      var box = await open();
+      await box.write('new', 1);
+      await box.close();
+      ls.setItem(oldName, '{"token":"abc"}');
+      box = await open();
+      expect(box.read('new'), 1);
+      expect(box.read('token'), isNull);
+      await box.remove('new');
+      await box.close();
+      box = await open();
+      expect(box.read('token'), isNull);
+      await box.close();
+    });
+
+    test('an empty container still opens when the old value cannot be read', () async {
+      final empty = await open();
+      await empty.close();
+      ls.setItem(oldName, await encodeLegacyDocument(List.filled(16, 1), '{"token":"abc"}'));
+      final box = await open();
+      expect(box.read('token'), isNull);
+      await box.close();
+    });
+  });
+
+  test('a value changed to something JSON cannot hold does not stop other saves', () async {
+    await OrcaSecureStorage.deleteContainer('web_bad');
+    Future<OrcaSecureStorage> open() async {
+      await OrcaSecureStorage.init(container: 'web_bad', password: 'pw');
+      return OrcaSecureStorage(container: 'web_bad');
+    }
+
+    final box = await open();
+    final map = <String, dynamic>{'n': 1};
+    await box.write('map', map);
+    await box.flush();
+    map['bad'] = Object();
+    await box.write('other', 5);
+    await expectLater(box.flush(), throwsA(isA<JsonUnsupportedObjectError>()));
+
+    final copy = 'web_bad_copy';
+    web.window.localStorage.setItem(copy, stored('web_bad')!);
+    await OrcaSecureStorage.init(container: copy, password: 'pw');
+    expect(OrcaSecureStorage(container: copy).read('other'), 5);
+    expect(OrcaSecureStorage(container: copy).read('map'), {'n': 1});
+
+    map.remove('bad');
+    await box.close();
+  });
+
+  test('initialData is copied, not used directly', () async {
+    await OrcaSecureStorage.deleteContainer('web_initial');
+    final box = OrcaSecureStorage(container: 'web_initial', initialData: const {'a': 1});
+    await box.initStorage;
+    await box.write('b', 2);
+    expect(box.read('a'), 1);
+    await box.close();
+  });
+
+  group('two tabs', () {
+    final ls = web.window.localStorage;
+    final key = List<int>.generate(32, (i) => 7 * i % 256);
+    late web.HTMLIFrameElement frame;
+    late OrcaSecureStorage box;
+    // A page of the same site with its own window: what it stores raises
+    // `storage` events here, as another tab does.
+    web.Storage other() => frame.contentWindow!.localStorage;
+    StorageCodec codec() => StorageCodec(StorageCodecConfig(keyBytes: key));
+
+    Future<Map<String, dynamic>> storedData() async {
+      final bytes = base64.decode(stored('tabs')!.substring('OSS:'.length));
+      return json.decode((await codec().decode(bytes)).plaintext) as Map<String, dynamic>;
+    }
+
+    Future<String> encoded(Map<String, dynamic> data) async =>
+        'OSS:${base64.encode(await codec().encode(json.encode(data)))}';
+
+    /// Changes the container as another tab would: from what is stored now.
+    Future<void> otherTab(void Function(Map<String, dynamic> data) change) async {
+      final data = await storedData();
+      change(data);
+      other().setItem('tabs', await encoded(data));
+    }
+
+    Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 150));
+
+    setUp(() async {
+      frame = web.HTMLIFrameElement();
+      web.document.body!.append(frame);
+      await OrcaSecureStorage.deleteContainer('tabs');
+      await OrcaSecureStorage.init(container: 'tabs', encryptionKey: key);
+      box = OrcaSecureStorage(container: 'tabs');
+      await box.writeAll({'a': 1, 'b': 1, 'gone': 1});
+      await box.flush();
+    });
+    tearDown(() async {
+      await box.close();
+      frame.remove();
+    });
+
+    test('a change made in another tab shows up here and calls listeners', () async {
+      final heard = <Object?>[];
+      box.listenKey('a', heard.add);
+      box.listenKey('gone', heard.add);
+      box.listenKey('b', (_) => fail('b did not change'));
+      await otherTab((d) => d
+        ..['a'] = {'x': 2}
+        ..['new'] = 3
+        ..remove('gone'));
+      await settle();
+      expect(box.read('a'), {'x': 2});
+      expect(box.read('new'), 3);
+      expect(box.containsKey('gone'), isFalse);
+      expect(heard, [{'x': 2}, null]);
+    });
+
+    test('changes to different keys in both tabs are all kept', () async {
+      box.write('mine', 1);
+      box.remove('gone');
+      box.write('b', 'mine');
+      await otherTab((d) => d
+        ..['theirs'] = 1
+        ..['b'] = 'theirs');
+      await box.flush();
+      final expected = {'a': 1, 'b': 'mine', 'mine': 1, 'theirs': 1};
+      expect(await storedData(), expected);
+      expect(box.read('theirs'), 1);
+    });
+
+    test('save() keeps values changed in place and those of the other tab', () async {
+      final map = <String, dynamic>{'n': 1};
+      await box.write('map', map);
+      await box.flush();
+      map['n'] = 2;
+      box.save();
+      await otherTab((d) => d['a'] = 5);
+      await box.flush();
+      expect(await storedData(), {'a': 5, 'b': 1, 'gone': 1, 'map': {'n': 2}});
+    });
+
+    test('an erase here wins over what the other tab stored before it', () async {
+      await otherTab((d) => d['theirs'] = 1);
+      await box.erase();
+      box.write('after', 1);
+      await box.flush();
+      await settle();
+      expect(await storedData(), {'after': 1});
+      expect(box.read('theirs'), isNull);
+    });
+
+    test('an erase in another tab empties this one', () async {
+      other().removeItem('tabs');
+      other().setItem('tabs', await encoded({}));
+      await settle();
+      expect(box.getKeys<Iterable<String>>(), isEmpty);
+    });
+
+    test('a listener that throws does not stop the merge or the save', () async {
+      // Its error is reported as uncaught (in the browser console here).
+      final stop = box.listen(() => throw StateError('listener'));
+      await otherTab((d) => d['a'] = 9);
+      await settle();
+      stop();
+      box.write('mine', 1);
+      await box.flush();
+      expect(await storedData(), {'a': 9, 'b': 1, 'gone': 1, 'mine': 1});
+    });
+
+    test('something unreadable stored by another tab is kept aside', () async {
+      final foreign =
+          'OSS:${base64.encode(await StorageCodec(StorageCodecConfig(keyBytes: List.filled(32, 9))).encode('{}'))}';
+      other().setItem('tabs', foreign);
+      await settle();
+      expect(box.read('a'), 1);
+      await box.write('mine', 1);
+      await box.flush();
+      expect(ls.getItem('tabs.rejected'), foreign);
+      expect(await storedData(), {'a': 1, 'b': 1, 'gone': 1, 'mine': 1});
+    });
+
+    test('a save waits while another tab holds the lock', () async {
+      final release = Completer<void>();
+      final held = Completer<void>();
+      final holding = TabLock('orca_secure_storage:tabs').run(() {
+        held.complete();
+        return release.future;
+      });
+      await held.future;
+      box.write('mine', 1);
+      var saved = false;
+      final saving = box.flush().then((_) => saved = true);
+      await settle();
+      expect(saved, isFalse);
+      release.complete();
+      await holding;
+      await saving;
+      expect((await storedData())['mine'], 1);
+    });
+
+    test('a save waits for the value another tab announced', () async {
+      final tab = TabLock('orca_secure_storage:tabs');
+      final data = await storedData()
+        ..['theirs'] = 1;
+      final theirs = await encoded(data);
+      await tab.run(() async {
+        await tab.waitForLatest(() => null).timeout(const Duration(seconds: 2));
+        await tab.publish(theirs.substring(0, 56));
+      });
+      box.write('mine', 1);
+      final saving = box.flush();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      other().setItem('tabs', theirs); // arrives late
+      await saving;
+      tab.release();
+      expect(await storedData(), {...data, 'mine': 1});
+    });
+
+    test('a closed container no longer follows other tabs', () async {
+      await box.close();
+      await otherTab((d) => d['a'] = 2);
+      await settle();
+      await OrcaSecureStorage.init(container: 'tabs', encryptionKey: key);
+      box = OrcaSecureStorage(container: 'tabs');
+      expect(box.read('a'), 2);
+    });
+  });
+
+  test('a large container is stored compressed, a small one is not', () async {
+    final key = List<int>.filled(32, 3);
+    await OrcaSecureStorage.deleteContainer('gz');
+    Future<OrcaSecureStorage> open() async {
+      await OrcaSecureStorage.init(container: 'gz', encryptionKey: key);
+      return OrcaSecureStorage(container: 'gz');
+    }
+
+    int flags() => base64.decode(stored('gz')!.substring('OSS:'.length))[4];
+
+    var box = await open();
+    await box.write('a', 1);
+    await box.flush();
+    expect(flags() & 1, 0);
+
+    // About 9 MB of JSON: over the 5 MB limit without compression.
+    final rows = {
+      for (var i = 0; i < 60000; i++)
+        'invoice$i': {'id': i, 'customer': 'Customer ${i % 500}', 'note': 'سلام', 'total': i * 1.5,
+          'currency': 'EUR', 'status': i.isEven ? 'paid' : 'open', 'created': '2026-12-26T00:00:00Z'}
+    };
+    final jsonLength = json.encode(rows).length;
+    expect(jsonLength, greaterThan(8000000));
+    await box.writeAll(rows);
+    await box.flush();
+    expect(flags() & 1, 1);
+    expect(stored('gz')!.length, lessThan(jsonLength ~/ 4));
+    await box.close();
+
+    box = await open();
+    expect(box.read('a'), 1);
+    expect(box.read('invoice59999'), rows['invoice59999']);
+    await box.erase();
+    await box.close();
+    await OrcaSecureStorage.deleteContainer('gz');
   });
 }

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show listEquals;
@@ -272,5 +273,65 @@ void main() {
       expect(box.read('token'), 'abc');
       await box.close();
     });
+  });
+
+  test('a lock file that cannot be opened for a while: init can be retried', () async {
+    await stored('locked');
+    final lock = file('locked.osslock').path;
+    Process.runSync('chmod', ['000', lock]);
+    await expectLater(open('locked'), throwsA(isA<FileSystemException>()));
+    Process.runSync('chmod', ['600', lock]);
+    final box = await open('locked');
+    expect(box.read('token'), 'abc');
+    await box.close();
+  }, skip: Platform.isWindows ? 'needs chmod' : false);
+
+  group('a value changed in place to something JSON cannot hold', () {
+    test('the other keys are saved, it stays as last written, flush reports it', () async {
+      final box = await open('bad');
+      final map = <String, dynamic>{'n': 1};
+      await box.write('map', map);
+      await box.write('gone', 1);
+      await box.flush();
+      map['bad'] = Object();
+      await box.save();
+      await box.write('other', 5);
+      await box.remove('gone');
+      await expectLater(box.flush(), throwsA(isA<JsonUnsupportedObjectError>()));
+      await expectLater(box.flush(), throwsA(isA<JsonUnsupportedObjectError>()),
+          reason: 'still not saved');
+
+      // What is on disk now, as after a crash.
+      for (final ext in ['oss', 'ossbak', 'osslog']) {
+        file('bad.$ext').copySync(file('bad_copy.$ext').path);
+      }
+      final copy = await open('bad_copy');
+      expect(copy.listenable.value, {'map': {'n': 1}, 'other': 5});
+      await copy.close();
+
+      map['bad'] = 'fine now';
+      await box.flush();
+      expect(await reopenedValue(box, 'bad', 'map'), {'n': 1, 'bad': 'fine now'});
+    });
+
+    test('initialData that cannot be stored: init throws and stores nothing', () async {
+      final box = OrcaSecureStorage(
+          container: 'bad_initial', encryptionKey: _key, initialData: {'a': 1, 'b': Object()});
+      await expectLater(box.initStorage, throwsA(isA<JsonUnsupportedObjectError>()));
+      expect(file('bad_initial.oss').existsSync(), isFalse);
+    });
+  });
+
+  test('names that differ only by case cannot share files', () async {
+    final box = await open('CaseBox');
+    final sameFiles = file('casebox.oss').existsSync(); // depends on the disk
+    if (sameFiles) {
+      await expectLater(open('casebox'), throwsA(isA<ContainerInUseException>()));
+      await expectLater(open('CASEBOX'), throwsA(isA<ContainerInUseException>()));
+    } else {
+      await (await open('casebox')).close();
+    }
+    await box.close();
+    await (await open('casebox')).close(); // released
   });
 }
