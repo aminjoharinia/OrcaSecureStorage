@@ -30,7 +30,7 @@ async function timed(f) {
   return {ms, stall};
 }
 async function clearAll() {
-  localStorage.clear(); 
+  localStorage.clear();
   await new Promise(r => { const q = indexedDB.deleteDatabase('orca_secure_storage'); q.onsuccess = q.onerror = q.onblocked = r; });
 }
 

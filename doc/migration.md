@@ -69,3 +69,18 @@ the container is next opened. To get the data back, rename a copy to
 `<container>.oss` and open it with the original password or key. Repeated
 `.rejected` files usually mean the app passes a different key on each start,
 for example a key from `generateKey()` that is not kept in secure storage.
+
+## Web: from version 2 to 3
+
+Version 2 kept containers in the browser's `localStorage`; version 3 moves them
+to IndexedDB when they are opened. There is nothing to do. Pass the same key or
+password as before.
+
+- The old value stays unchanged for 30 days, then it is deleted.
+- If you go back to version 2 in that time, it has the data from the day of the
+  move. What it changes is taken over when version 3 runs again; a key changed
+  in both keeps the value of version 3.
+- After an `erase`, what version 2 stores in the next 30 days is ignored and
+  then deleted, so that a tab still open cannot bring erased data back.
+- With a wrong key the container starts empty, but the old value is kept, and
+  used if the right key is given within the 30 days.

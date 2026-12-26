@@ -114,17 +114,33 @@ What other storages mean by "saved":
 | SharedPreferences | handed to the platform (on Apple platforms `NSUserDefaults`, which writes later) | not the latest saves |
 | sqflite | committed by SQLite, which syncs to disk on commit by default | yes, with SQLite's default settings |
 
-On the web, data goes to `localStorage` and the browser decides when it
-reaches disk; `durability` has no effect there. Each save encrypts and
-stores the whole container, so a save waits 75 ms for more writes to join
-it: a burst of writes is stored once. `await box.flush()` stores at once, and
-so does hiding the tab (switching away or closing it). Encryption in the
-browser is asynchronous, though, so when the tab is being closed the browser
-may end the page before that last save is stored: `await box.flush()` after
-changes you cannot afford to lose.
+On the web, data goes to IndexedDB, and `durability` is passed on to it:
+`Durability.fsync` as `strict`, `Durability.os` as `relaxed`. What that means is
+up to the browser.
 
-Browsers allow about 5 MB of `localStorage` per site (shared by every
-container and anything else the site stores there), and the container is
-stored as base64, a third larger than its encrypted size. The web build does
-not compress, so a container of more than about 3 MB of JSON can fail to
-save with a `QuotaExceededError` (`flush()` throws it).
+## On the web
+
+The browser has no isolates or files, so this part differs:
+
+- **Storage.** IndexedDB holds an encrypted snapshot and a log of encrypted
+  changes, in the formats of the files. A save stores one small record in a
+  transaction, which either happens completely or not at all. The snapshot is
+  split into pieces of about 256 KB of JSON; when the log is folded, in the
+  background, only pieces with changes are written again.
+- **Compression** uses the browser's gzip, for pieces of 64 KB or more.
+- **Memory.** Every value is decoded when the container is opened. Long work is
+  done in steps of a few milliseconds, so the page can go on drawing.
+- **Tabs.** Each save checks that no other tab saved first. If one did, its
+  changes are taken over and the save is tried again. Other tabs are told to
+  read what is new.
+- **Closing a tab.** Encryption in the browser is asynchronous, so the browser
+  may end the page before the last save is stored: `await box.flush()` after
+  changes you cannot afford to lose.
+
+Where IndexedDB is not available, a container is one compressed and encrypted
+value in `localStorage`, as in version 2. Browsers allow about 5 MB of it per
+site, shared by everything the site stores there, and the value is stored as
+base64, a third larger than its encrypted size. Every save stores the whole
+container, so it waits 75 ms for more writes to join it. A container that does
+not fit fails to save with a `QuotaExceededError` (`flush()` throws it), and
+`durability` has no effect.

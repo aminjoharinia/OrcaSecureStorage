@@ -30,7 +30,7 @@ larger data use several containers or a database such as SQLite.
 | ⚡ **Instant reads** | `read` is synchronous and answers from memory. |
 | 🧵 **Smooth UI** | Compression, encryption and file writes run on a background isolate. A write encodes only the value you changed. |
 | 💾 **Crash-safe** | Changes go to a log, and snapshots are replaced atomically. A half-written change is detected and ignored. |
-| 📦 **Compact files** | Data is compressed before it is encrypted: record-like JSON takes about a tenth of its size on disk. |
+| 📦 **Compact files** | Data is compressed before it is encrypted: record-like JSON takes about a tenth of its size on disk. [Why](#what-compression-is-for) |
 | 🔔 **Listeners** | Watch the whole container or one key. Works with `ValueListenableBuilder`. |
 | 🗂️ **Containers** | Separate stores by name, for example one per user, each with its own key. |
 | 🔄 **Migration** | Converts files from `get_storage` and `get_secure_storage` 1.x when first opened. |
@@ -222,6 +222,28 @@ An update appends one small record to a change log, so it costs about the
 same with 50 entries or 10,000. The log is folded into a compressed snapshot
 when writes pause. More in [How it works](doc/how_it_works.md), including
 memory use and files.
+
+### What compression is for
+
+Your data is stored as JSON, which repeats itself a lot: every record spells out
+the same field names again. Compression (gzip) removes that repetition before
+the data is encrypted.
+
+- **It takes less space.** Records usually shrink to between a tenth and a
+  fifth of their JSON. Text that hardly repeats, such as random IDs or images
+  stored as base64, shrinks much less.
+- **There is less to encrypt, write and read**, and it is the reason a large
+  container stays small in a browser, where space is limited.
+- **It loses nothing.** You read back exactly what you wrote.
+
+It is automatic, with nothing to set. Snapshots are compressed; the small
+records in the change log are not, as that would gain little. On the web, pieces
+under 64 KB are left as they are, and a browser without gzip (before Chrome 80,
+Firefox 113 or Safari 16.4) stores everything uncompressed.
+
+Compression is **not** what protects your data: that is the encryption, and only
+if you pass a key or a password. What compression means for secrets is under
+[Security](#security).
 
 ## Performance
 
