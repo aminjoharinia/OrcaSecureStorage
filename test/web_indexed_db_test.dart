@@ -1,7 +1,6 @@
 @TestOn('browser')
 library;
 
-import 'dart:convert';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 import 'dart:typed_data';
@@ -404,22 +403,21 @@ void main() {
 
     tearDown(restoreFactory);
 
-    test('a new container is in localStorage, and stays there later', () async {
+    test('a new container is in localStorage until IndexedDB works', () async {
       setFactory(null);
       var box = await openBox();
       await box.write('a', 1);
       await box.close();
       expect(ls.getItem(name), isNotNull);
+      expect(ls.getItem('$name.idb'), isNull);
+      box = await openBox();
+      expect(box.read('a'), 1);
+      await box.close();
       restoreFactory();
       box = await openBox();
       expect(box.read('a'), 1);
-      await box.write('b', 2);
       await box.close();
-      expect(ls.getItem(name), isNotNull);
-      setFactory(null);
-      box = await openBox();
-      expect([box.read('a'), box.read('b')], [1, 2]);
-      await box.close();
+      expect(ls.getItem('$name.idb'), isNotNull);
     });
 
     test('a container in IndexedDB: init throws, and works again later', () async {
@@ -435,16 +433,6 @@ void main() {
       box = await openBox();
       expect(box.read('a'), 1);
       await box.close();
-    });
-
-    test('data of version 2 in localStorage is used where it is', () async {
-      final bytes = await StorageCodec(StorageCodecConfig(keyBytes: key))
-          .encode(json.encode({'old': 1}));
-      ls.setItem(name, 'OSS:${base64.encode(bytes)}');
-      final box = await openBox();
-      expect(box.read('old'), 1);
-      await box.close();
-      expect(ls.getItem('$name.idb'), isNull);
     });
 
     // Every put fails, as when the browser has no space left.

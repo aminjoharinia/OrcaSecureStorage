@@ -6,6 +6,7 @@ import 'dart:js_interop_unsafe';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/widgets.dart' show AppLifecycleListener;
 import 'package:orca_secure_storage/orca_secure_storage.dart';
 import 'package:web/web.dart' as web;
@@ -13,6 +14,7 @@ import 'package:web/web.dart' as web;
 import '../codec.dart';
 import '../log.dart';
 import '../value.dart';
+import 'local_storage.dart';
 import 'slices.dart';
 import 'web_backend.dart';
 import 'web_platform.dart';
@@ -47,6 +49,39 @@ extension type _Rejected._(JSObject _) implements JSObject {
   external _Head get head;
 }
 
+/// What is known about the container's value in localStorage, where version 2
+/// stored it.
+extension type _Old._(JSObject _) implements JSObject {
+  external factory _Old({
+    String hash,
+    int at,
+    _Head? baseHead,
+    JSArray<JSUint8Array>? base,
+    bool unreadable,
+    bool erased,
+    bool remove,
+  });
+
+  /// SHA-256 of the value last taken over (or ignored). Any other value was
+  /// stored by an old version since.
+  external String get hash;
+  external int get at; // when, in milliseconds since 1970
+
+  /// The values it held, as a snapshot: comparing them with a newer value
+  /// tells what the old version changed.
+  external _Head? get baseHead;
+  external JSArray<JSUint8Array>? get base;
+
+  /// It could not be read. A later open with the right key can still use it.
+  external bool get unreadable;
+
+  /// The container was erased at [at].
+  external bool get erased;
+
+  /// The value is no longer needed; delete it if it is still there.
+  external bool get remove;
+}
+
 /// A container as it is stored, read in one transaction. [records] are those
 /// after number [from]; [snapshot] is null if it was not needed.
 typedef _Stored = ({
@@ -66,6 +101,12 @@ typedef _Stored = ({
 ///   pieces' fingerprints, so none can be left out or swapped.
 /// - `log`: [container, sequence number] -> a record as in `.osslog` files.
 /// - `rejected`: [container, 1 to 5] -> [_Rejected].
+/// - `old`: the [_Old].
+///
+/// A container of version 2 is moved here from localStorage when it is opened,
+/// in one transaction. Its old value stays for [oldRetention], unchanged: a
+/// tab still running version 2, or an app that went back to it, goes on using
+/// it, and what it changes there is taken over ([_mergeOld]).
 ///
 /// Folding the log into a new snapshot works on the stored data only, never
 /// on the values in memory: those may have been changed in place without a
@@ -80,7 +121,7 @@ class IndexedDbStorage implements WebBackend {
   Map<String, dynamic> get _data => subject.value!;
 
   static const databaseName = 'orca_secure_storage';
-  static const _stores = ['heads', 'snapshots', 'log', 'rejected'];
+  static const _stores = ['heads', 'snapshots', 'log', 'rejected', 'old'];
 
   /// The log is folded into a new snapshot, in the background, once it is
   /// larger than the snapshot and this.
@@ -94,7 +135,23 @@ class IndexedDbStorage implements WebBackend {
   static const _maxRejected = 5;
   static const rejectedRetention = Duration(days: 30);
 
+  /// How long the value in localStorage is kept after it was last used.
+  static const oldRetention = Duration(days: 30);
+
+  @visibleForTesting
+  static DateTime Function() now = DateTime.now;
+
+  /// Called between the steps that change what is stored. Tests stop there,
+  /// as if the page were closed.
+  @visibleForTesting
+  static Future<void> Function(String step)? onStep;
+  static Future<void> step(String name) async => onStep?.call(name);
+
   late StorageCodec _codec;
+
+  /// Reads values of version 2: a password makes a different key for each
+  /// file, so [_codec] must not be used for theirs.
+  late StorageCodec _oldCodec;
 
   /// Reads data that is not encrypted, to encrypt it (`migrateUnencrypted`).
   final StorageCodec _plainCodec = _newCodec(const StorageCodecConfig());
@@ -122,6 +179,9 @@ class IndexedDbStorage implements WebBackend {
   final SaveQueue _work = SaveQueue();
   Future<void>? _folding;
   bool _closed = false;
+
+  JSFunction? _storageListener;
+  bool _mergeOldQueued = false;
 
   /// Whether [init] failed because a new container could not be stored.
   bool creationFailed = false;
@@ -155,22 +215,44 @@ class IndexedDbStorage implements WebBackend {
   Future<void> init(Map<String, dynamic>? initialData, StorageCodecConfig config,
       Durability durability) async {
     _codec = _newCodec(config);
+    _oldCodec = _newCodec(config);
     _durability = durability == Durability.os ? 'relaxed' : 'strict';
     // A copy: the caller's map may be const, and must not change with ours.
     subject.value = <String, dynamic>{...?initialData};
     var opened = false;
     while (!opened) {
       final stored = await _read(null);
-      // Either fails if another tab stores the container first: read again.
-      opened = stored == null ? await _create() : await _open(stored);
+      // Each fails if another tab stores the container first: read again.
+      if (stored != null) {
+        opened = await _open(stored);
+        continue;
+      }
+      OldData? old;
+      await LocalStorage.whileUnchanged(
+          name, () async => old = await LocalStorage.readOld(name, _codec));
+      await step('old data read');
+      opened = old == null ? await _create() : await _migrate(old!);
     }
+    try {
+      await _mergeOld();
+    } catch (e) {
+      // The container is open; tried again at the next open.
+      logError('Could not take over changes of an older version to $name ($e)');
+    }
+    final listener = _storageListener = ((web.StorageEvent event) {
+      if (event.key == name) _mergeOldSoon();
+    }).toJS;
+    web.window.addEventListener('storage', listener);
     if (web.window.has('BroadcastChannel')) {
       final channel = _channel = web.BroadcastChannel('$databaseName:$name');
       channel.onmessage = ((web.Event _) => _catchUpSoon()).toJS;
     }
     try {
       // A tab that was frozen may have missed messages.
-      _lifecycle = AppLifecycleListener(onShow: _catchUpSoon);
+      _lifecycle = AppLifecycleListener(onShow: () {
+        _catchUpSoon();
+        _mergeOldSoon();
+      });
     } catch (_) {
       // No Flutter binding (plain Dart).
     }
@@ -190,6 +272,39 @@ class IndexedDbStorage implements WebBackend {
     creationFailed = false;
     if (head != null) _head = head;
     return head != null;
+  }
+
+  /// Stores [old] here. Until that is done nothing has changed; afterwards
+  /// localStorage is not needed to open the container.
+  Future<bool> _migrate(OldData old) async {
+    final slices = Slices();
+    final values = <String, dynamic>{};
+    for (final MapEntry(:key, value: text) in old.texts.entries) {
+      values[key] = json.decode(text!);
+      if (slices.due) await slices.pause();
+    }
+    final stored = old.stored;
+    final hash = stored == null ? '' : await _hashOf(stored);
+    creationFailed = true;
+    final head = await _storeSnapshot(
+        null, _randomId(), 0, old.texts, (stored) => stored == null,
+        also: (transaction, head, pieces) {
+      // Data from the default container's old name is not what version 2 has
+      // under the current one, so it can not be compared with that later.
+      final comparable = !old.unreadable && !old.fromLegacyName;
+      _putOld(transaction,
+          hash: hash,
+          baseHead: comparable ? head : null,
+          base: comparable ? pieces : null,
+          unreadable: old.unreadable);
+    });
+    creationFailed = false;
+    if (head == null) return false;
+    await step('migrated');
+    if (old.fromLegacyName) LocalStorage.markLegacyChecked(name);
+    _head = head;
+    subject.value = values;
+    return true;
   }
 
   Future<bool> _open(_Stored stored) async {
@@ -232,9 +347,15 @@ class IndexedDbStorage implements WebBackend {
             '${changes.count} of ${head.seq - stored.from} records were used');
         await _setAside(stored);
       }
+      final old = convert ? await _readOldNote() : null;
+      final base = old?.base == null ? null : await _convertBase(old!);
       final fresh = await _storeSnapshot(
           stored, head.log, head.seq + 1, changes.texts, head.sameAs,
-          convert: convert);
+          convert: convert, also: (transaction, _, _) {
+        if (old?.base == null) return;
+        _putOld(transaction,
+            hash: old!.hash, at: old.at, baseHead: base == null ? null : old.baseHead, base: base);
+      });
       if (fresh == null) return false;
       opened = fresh;
     }
@@ -312,6 +433,7 @@ class IndexedDbStorage implements WebBackend {
     if (_closed) return;
     _closed = true;
     _channel?.close();
+    web.window.removeEventListener('storage', _storageListener);
     _lifecycle?.dispose();
     await _work.add(() {});
     await _folding;
@@ -347,6 +469,10 @@ class IndexedDbStorage implements WebBackend {
         }
       }
 
+      // Or the empty container would be filled with the data of its old name.
+      if (cleared && LocalStorage.isLegacyUnchecked(name)) {
+        LocalStorage.markLegacyChecked(name);
+      }
       _Head? stored;
       try {
         stored = await _store(batch, cleared);
@@ -355,9 +481,11 @@ class IndexedDbStorage implements WebBackend {
         rethrow;
       }
       if (stored != null) {
-        _head = stored;
-        _channel?.postMessage(null);
-        if (stored.logBytes > max(minLogBytesBeforeFold, stored.snapshotBytes)) _foldSoon();
+        _saved(stored);
+        if (cleared) {
+          await step('erased');
+          await _mergeOld(); // removes the old value
+        }
         break;
       }
       // Another tab was first. Take over its changes, then try again.
@@ -366,6 +494,12 @@ class IndexedDbStorage implements WebBackend {
       _stale = true;
     }
     if (badError != null) Error.throwWithStackTrace(badError, badStack!);
+  }
+
+  void _saved(_Head head) {
+    _head = head;
+    _channel?.postMessage(null);
+    if (head.logBytes > max(minLogBytesBeforeFold, head.snapshotBytes)) _foldSoon();
   }
 
   /// For a save(): compares every value with what is stored and marks those
@@ -417,12 +551,24 @@ class IndexedDbStorage implements WebBackend {
   /// more work. An erase always writes a snapshot, so the erased data is gone
   /// from the database. Returns null, having stored nothing, if another tab
   /// saved since [_head].
-  Future<_Head?> _store(Map<String, String?> batch, bool cleared) async {
+  Future<_Head?> _store(Map<String, String?> batch, bool cleared,
+      {void Function(web.IDBTransaction)? also}) async {
     final known = _head;
     bool fits(_Head? stored) => known == null ? stored == null : known.sameAs(stored);
 
     if (known == null || cleared) {
-      return _storeSnapshot(null, _randomId(), 0, batch, fits);
+      final old = web.window.localStorage.getItem(name);
+      final hash = old == null ? null : await _hashOf(old);
+      return _storeSnapshot(null, _randomId(), 0, batch, fits, also: (transaction, _, _) {
+        if (!cleared) return;
+        // Forget the old value in the same step, or it would come back.
+        final notes = transaction.objectStore('old');
+        _get(notes.get(name.toJS), (note) {
+          if (note == null && hash == null) return;
+          _putOld(transaction,
+              hash: hash ?? (note as _Old).hash, erased: true, remove: true);
+        });
+      });
     }
     var length = 0;
     for (final text in batch.values) {
@@ -435,7 +581,8 @@ class IndexedDbStorage implements WebBackend {
       final changes = await _changesIn(stored, manifest.codec, Slices());
       if (changes.damaged) throw _unreadable();
       changes.texts.addAll(batch);
-      return _storeSnapshot(stored, known.log, known.seq + 1, changes.texts, fits);
+      return _storeSnapshot(stored, known.log, known.seq + 1, changes.texts, fits,
+          also: (transaction, _, _) => also?.call(transaction));
     }
 
     final id = hexDecode(known.log);
@@ -452,6 +599,7 @@ class IndexedDbStorage implements WebBackend {
       for (final record in records) {
         log.put(record.toJS, _key(++seq));
       }
+      also?.call(transaction);
       // From the stored head: a fold may have changed the rest of it.
       return _Head(
           log: stored.log,
@@ -498,16 +646,22 @@ class IndexedDbStorage implements WebBackend {
   /// kept as they are, unless all are to be [convert]ed to other encryption.
   Future<_Head?> _storeSnapshot(_Stored? old, String log, int seq,
       Map<String, String?> changes, bool Function(_Head? stored) fits,
-      {bool convert = false}) async {
+      {bool convert = false,
+      void Function(web.IDBTransaction, _Head head, JSArray<JSUint8Array> pieces)?
+          also}) async {
     final snapshot = await _encodeSnapshot(old, log, seq, changes, convert: convert);
+    await step('before storing a snapshot');
     return _commit(fits, (_, transaction) {
       transaction.objectStore('snapshots').put(snapshot.pieces, name.toJS);
       transaction.objectStore('log').delete(_keys(0));
-      return _Head(log: log, seq: seq, base: seq, logBytes: 0, snapshotBytes: snapshot.bytes);
+      final head = _Head(
+          log: log, seq: seq, base: seq, logBytes: 0, snapshotBytes: snapshot.bytes);
+      also?.call(transaction, head, snapshot.pieces);
+      return head;
     });
   }
 
-  Future<({JSArray<JSUint8Array> pieces, int bytes})> _encodeSnapshot(
+  Future<({String log, JSArray<JSUint8Array> pieces, int bytes})> _encodeSnapshot(
       _Stored? old, String log, int upTo, Map<String, String?> changes,
       {bool convert = false}) async {
     final slices = Slices();
@@ -578,6 +732,7 @@ class IndexedDbStorage implements WebBackend {
         .encode(json.encode({'log': log, 'upTo': upTo, 'pieces': fingerprints}));
     snapshots++;
     return (
+      log: log,
       pieces: [manifest.toJS, ...pieces].toJS,
       bytes: pieces.fold(manifest.length, (sum, piece) => sum + piece.toDart.length),
     );
@@ -819,6 +974,219 @@ class IndexedDbStorage implements WebBackend {
   StateError _unreadable() => StateError('The stored data of "$name" can not be read. '
       'It was damaged, or another tab stored it with a different key.');
 
+  // ---- Data of version 2 in localStorage ---------------------------------
+
+  void _mergeOldSoon() {
+    if (_mergeOldQueued || _closed) return;
+    _mergeOldQueued = true;
+    _work.add(() {
+      _mergeOldQueued = false;
+      return _mergeOld();
+    }).catchError((Object e) {
+      logError('Could not take over changes of an older version to $name ($e)');
+    }).ignore();
+  }
+
+  static Future<String> _hashOf(String stored) async =>
+      hexEncode(await StorageCodec.fingerprintOf(utf8.encode(stored)));
+
+  Future<_Old?> _readOldNote() async =>
+      await _transact('readonly', (transaction, result) {
+        _get(transaction.objectStore('old').get(name.toJS), result);
+      }) as _Old?;
+
+  void _putOld(web.IDBTransaction transaction,
+          {required String hash,
+          int? at,
+          _Head? baseHead,
+          JSArray<JSUint8Array>? base,
+          bool unreadable = false,
+          bool erased = false,
+          bool remove = false}) =>
+      transaction.objectStore('old').put(
+          _Old(
+              hash: hash,
+              at: at ?? now().millisecondsSinceEpoch,
+              baseHead: baseHead,
+              base: base,
+              unreadable: unreadable,
+              erased: erased,
+              remove: remove),
+          name.toJS);
+
+  /// Takes over what version 2 changed in localStorage since the container was
+  /// moved: in a tab that was still open, or because the app went back to it
+  /// for a while. A key that was changed here as well keeps the value it has
+  /// here. Then deletes the old value if its time has come.
+  Future<void> _mergeOld() async {
+    if (LocalStorage.isLegacyUnchecked(name)) await _mergeLegacyName();
+    while (!_closed) {
+      final stored = web.window.localStorage.getItem(name);
+      if (stored == null) return;
+      final note = await _readOldNote();
+      final hash = await _hashOf(stored);
+      final seen = note?.hash == hash;
+      final expired = note != null &&
+          now().millisecondsSinceEpoch - note.at > oldRetention.inMilliseconds;
+      if (seen && (note!.remove || (expired && !note.unreadable))) {
+        return _removeOld(stored, note);
+      }
+      if (seen && !note!.unreadable) return;
+      if (note != null && note.erased && !expired) {
+        // Most likely from a tab that still had the erased data.
+        logError('Ignored what an older version stored in $name after it was erased');
+        await _transact('readwrite',
+            (transaction, _) => _putOld(transaction, hash: hash, erased: true));
+        return;
+      }
+
+      final Map<String, String?> theirs;
+      try {
+        theirs = await LocalStorage.decodeOld(stored, _oldCodec);
+      } catch (e) {
+        if (seen && expired) return _removeOld(stored, note);
+        if (seen) return;
+        logError('Can not read what an older version stored in $name ($e)');
+        // Keep the base: a later value may be readable again.
+        await _transact(
+            'readwrite',
+            (transaction, _) => _putOld(transaction,
+                hash: hash, baseHead: note?.baseHead, base: note?.base, unreadable: true));
+        return;
+      }
+      final base = await _baseTexts(note);
+      await _catchUp();
+      // An erase is about to be saved, or, if the container was deleted in
+      // another tab, all of it. The next open does this.
+      if (_cleared || _head == null) return;
+      final slices = Slices();
+      final batch = <String, String?>{};
+      for (final key in {...base.keys, ...theirs.keys}) {
+        final text = theirs[key];
+        if (!_sameText(base[key], text) &&
+            !_dirty.containsKey(key) &&
+            _sameText(base[key], _textOf(key))) {
+          batch[key] = text;
+        }
+        if (slices.due) await slices.pause();
+      }
+      final next = await _encodeSnapshot(null, _randomId(), 0, theirs);
+      final nextHead = _Head(
+          log: next.log, seq: 0, base: 0, logBytes: 0, snapshotBytes: next.bytes);
+      void noteIt(web.IDBTransaction transaction) =>
+          _putOld(transaction, hash: hash, baseHead: nextHead, base: next.pieces);
+      await step('before merging');
+      if (batch.isEmpty) {
+        await _transact('readwrite', (transaction, _) => noteIt(transaction));
+        return;
+      }
+      final head = await _store(batch, false, also: noteIt);
+      if (head == null) {
+        // Another tab saved, perhaps this very merge. Look again.
+        _stale = true;
+        continue;
+      }
+      await step('merged');
+      _saved(head);
+      _applyTexts(batch);
+      return;
+    }
+  }
+
+  /// Up to 2.7.1 the default container started empty next to the data under
+  /// its old name. Take that over while this one is still empty.
+  Future<void> _mergeLegacyName() async {
+    if (_data.isEmpty && !_cleared && _dirty.isEmpty) {
+      const legacyKey = OrcaSecureStorage.legacyDefaultContainer;
+      final Map<String, String?> texts;
+      try {
+        texts = await LocalStorage.decodeOld(
+            web.window.localStorage.getItem(legacyKey)!, _oldCodec);
+      } catch (e) {
+        logError('Could not convert $legacyKey, left untouched ($e)');
+        return;
+      }
+      if (texts.isNotEmpty) {
+        final head = await _store(texts, false);
+        if (head == null) {
+          _stale = true;
+          return _catchUp(); // another tab did it, or has newer data
+        }
+        _saved(head);
+        _applyTexts(texts);
+      }
+    }
+    LocalStorage.markLegacyChecked(name);
+  }
+
+  void _applyTexts(Map<String, String?> texts) => _apply({
+        for (final MapEntry(:key, value: text) in texts.entries)
+          if (text != null) key: json.decode(text),
+      }, {
+        for (final MapEntry(:key, value: text) in texts.entries)
+          if (text == null) key,
+      });
+
+  /// Deletes [stored] from localStorage. Noted first, together with dropping
+  /// the base: if this stops in between, the next open deletes it.
+  Future<void> _removeOld(String stored, _Old note) async {
+    if (!note.remove) {
+      await _transact('readwrite',
+          (transaction, _) => _putOld(transaction, hash: note.hash, at: note.at, remove: true));
+      await step('old data to be deleted');
+    }
+    final storage = web.window.localStorage;
+    if (storage.getItem(name) == stored) storage.removeItem(name);
+  }
+
+  Future<Map<String, String?>> _baseTexts(_Old? note) async {
+    if (note?.base == null) return const {};
+    try {
+      return await _allTexts(_baseOf(note!), 0);
+    } catch (e) {
+      // Without it, only keys that are missing here are taken over.
+      logError('Can not read the copy of the old data of $name ($e)');
+      return const {};
+    }
+  }
+
+  static _Stored _baseOf(_Old note) => (
+        head: note.baseHead!,
+        snapshot: note.base,
+        from: 0,
+        records: <JSUint8Array>[].toJS,
+      );
+
+  /// The base of [note], encrypted as configured now.
+  Future<JSArray<JSUint8Array>?> _convertBase(_Old note) async {
+    try {
+      final head = note.baseHead!;
+      final base =
+          await _encodeSnapshot(_baseOf(note), head.log, 0, const {}, convert: true);
+      return base.pieces;
+    } catch (e) {
+      logError('Can not convert the copy of the old data of $name ($e)');
+      return null;
+    }
+  }
+
+  /// The JSON text of the value here, null if there is none.
+  String? _textOf(String key) {
+    if (!_data.containsKey(key)) return null;
+    try {
+      return json.encode(_data[key]);
+    } on JsonUnsupportedObjectError {
+      return ''; // changed in place: like no other text
+    }
+  }
+
+  /// Whether two JSON texts are the same value: `1.0` can be written `1`.
+  static bool _sameText(String? a, String? b) {
+    if (a == b) return true;
+    if (a == null || b == null || a.isEmpty || b.isEmpty) return false;
+    return json.encode(json.decode(a)) == json.encode(json.decode(b));
+  }
+
   // ---- Unreadable data ---------------------------------------------------
 
   /// Copies [stored] to the first free place in `rejected`. The same data is
@@ -849,7 +1217,7 @@ class IndexedDbStorage implements WebBackend {
           }
           rejected.put(
               _Rejected(
-                  at: DateTime.now().millisecondsSinceEpoch,
+                  at: now().millisecondsSinceEpoch,
                   head: stored.head,
                   snapshot: stored.snapshot,
                   records: stored.records),
@@ -858,7 +1226,7 @@ class IndexedDbStorage implements WebBackend {
       });
 
   Future<void> _deleteExpiredRejected() => _transact('readwrite', (transaction, _) {
-        final oldest = DateTime.now().subtract(rejectedRetention).millisecondsSinceEpoch;
+        final oldest = now().subtract(rejectedRetention).millisecondsSinceEpoch;
         final request = transaction.objectStore('rejected').openCursor(_keys(0));
         _get(request, (result) {
           final cursor = result as web.IDBCursorWithValue?;
@@ -888,6 +1256,7 @@ class IndexedDbStorage implements WebBackend {
         transaction.objectStore('snapshots').delete(container.toJS);
         transaction.objectStore('log').delete(storage._keys(0));
         transaction.objectStore('rejected').delete(storage._keys(0));
+        transaction.objectStore('old').delete(container.toJS);
       });
     } finally {
       await storage.close();

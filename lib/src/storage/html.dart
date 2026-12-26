@@ -14,9 +14,10 @@ import 'web_backend.dart';
 @visibleForTesting
 bool useIndexedDb = true;
 
-/// The web's storage. A new container is stored in IndexedDB. One that is in
-/// localStorage, from version 2 or because IndexedDB was not available, stays
-/// there: nothing is moved.
+/// The web's storage: IndexedDB. A container that is in localStorage, from
+/// version 2 or because IndexedDB was not available, is moved when it is
+/// opened (see [IndexedDbStorage]). Where IndexedDB does not work, localStorage
+/// is used as before.
 class StorageImpl {
   StorageImpl(this.fileName, [this.path]);
 
@@ -30,9 +31,12 @@ class StorageImpl {
   /// Set by [init]. `OrcaSecureStorage` lets nothing but reads through before.
   late WebBackend _backend;
 
-  /// The localStorage key that says the container was created in IndexedDB.
-  /// Without it, a browser that has IndexedDB switched off for a while would
-  /// start an empty container in localStorage, hiding the real one.
+  /// The localStorage key that says the container is in IndexedDB. Without
+  /// it, a browser that has IndexedDB switched off for a while would open the
+  /// old data in localStorage, or an empty container.
+  ///
+  /// Written after the container is stored: the other way round, a crash in
+  /// between would make data that is only in localStorage look unavailable.
   static String _markerOf(String container) => '$container.idb';
 
   static bool _isMarked(String container) =>
@@ -53,26 +57,22 @@ class StorageImpl {
       logError('IndexedDB is not available, using localStorage for $fileName ($e)');
       return _initLocal(initialData, config, durability);
     }
-    if (!exists && LocalStorage.hasContainer(fileName)) {
+    try {
+      await indexedDb.init(initialData, config, durability);
+    } catch (e) {
       await indexedDb.close();
+      // Go on only if it could not be stored there (no space, for example).
+      if (exists || !indexedDb.creationFailed) rethrow;
+      logError('Could not store $fileName in IndexedDB, using localStorage ($e)');
       return _initLocal(initialData, config, durability);
     }
+    await IndexedDbStorage.step('opened');
     if (!marked) {
       try {
         storage.setItem(_markerOf(fileName), '1');
       } catch (e) {
         logError('Could not note that $fileName is in IndexedDB ($e)');
       }
-    }
-    try {
-      await indexedDb.init(initialData, config, durability);
-    } catch (e) {
-      await indexedDb.close();
-      if (!exists && !marked) storage.removeItem(_markerOf(fileName));
-      // Go on only if nothing is stored there (no space, for example).
-      if (exists || marked || !indexedDb.creationFailed) rethrow;
-      logError('Could not create $fileName in IndexedDB, using localStorage ($e)');
-      return _initLocal(initialData, config, durability);
     }
     _backend = indexedDb;
   }
@@ -98,6 +98,10 @@ class StorageImpl {
   /// another tab keeps its data in memory there, and its next save stores it
   /// again.
   static Future<void> deleteContainer(String container, [String? path]) async {
+    // First: if this stops halfway, the next open must not move the old data
+    // to IndexedDB again.
+    LocalStorage.deleteContainer(container);
+    await IndexedDbStorage.step('old data deleted');
     if (useIndexedDb) {
       try {
         await IndexedDbStorage.deleteContainer(container);
@@ -106,7 +110,7 @@ class StorageImpl {
         if (_isMarked(container)) rethrow;
       }
     }
-    LocalStorage.deleteContainer(container);
+    await IndexedDbStorage.step('container deleted');
     web.window.localStorage.removeItem(_markerOf(container));
   }
 

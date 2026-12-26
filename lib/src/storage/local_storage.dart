@@ -118,18 +118,88 @@ class LocalStorage implements WebBackend {
   /// a container emptied later would get the old data back.
   static const _checkedSuffix = '.legacy-checked';
 
-  bool get _legacyUnchecked =>
-      fileName == OrcaSecureStorage.defaultContainer &&
-      localStorage.getItem(OrcaSecureStorage.legacyDefaultContainer) != null &&
-      localStorage.getItem('$fileName$_checkedSuffix') == null;
+  bool get _legacyUnchecked => isLegacyUnchecked(fileName);
 
-  void _markLegacyChecked() {
+  static bool isLegacyUnchecked(String container) {
+    final storage = web.window.localStorage;
+    return container == OrcaSecureStorage.defaultContainer &&
+        storage.getItem(OrcaSecureStorage.legacyDefaultContainer) != null &&
+        storage.getItem('$container$_checkedSuffix') == null;
+  }
+
+  void _markLegacyChecked() => markLegacyChecked(fileName);
+
+  static void markLegacyChecked(String container) {
     try {
-      localStorage.setItem('$fileName$_checkedSuffix', '1');
+      web.window.localStorage.setItem('$container$_checkedSuffix', '1');
     } catch (e) {
       // Storage full: not worth failing the open; the next one tries again.
-      logError('Could not mark the old value of $fileName as checked ($e)');
+      logError('Could not mark the old value of $container as checked ($e)');
     }
+  }
+
+  // ---- For the move to IndexedDB: these change nothing. ------------------
+
+  /// Runs [job] while no tab of version 2 saves [container], once this tab
+  /// sees what they saved last.
+  static Future<void> whileUnchanged(String container, Future<void> Function() job) {
+    final tabs = TabLock('orca_secure_storage:$container');
+    return tabs.run(() async {
+      await tabs.waitForLatest(
+          () => _revisionOf(web.window.localStorage.getItem(container)));
+      await job();
+    });
+  }
+
+  /// What opening [container] here would load, or null if there is nothing.
+  /// Throws as opening it does when the password or key is missing.
+  static Future<OldData?> readOld(String container, StorageCodec codec) async {
+    final text = web.window.localStorage.getItem(container);
+    final legacy = isLegacyUnchecked(container);
+    if (text == null && !legacy) return null;
+    var texts = <String, String?>{};
+    if (text != null) {
+      try {
+        texts = await decodeOld(text, codec);
+      } on LegacyPasswordMissing {
+        throw LegacyPasswordRequiredException(container, container);
+      } on EncryptedFileWithoutKey {
+        throw StateError('The container "$container" is encrypted. Pass its '
+            'encryptionKey or password to init.');
+      } catch (e) {
+        logError('Can not read box $container ($e)');
+        return OldData(text, const {}, unreadable: true);
+      }
+    }
+    if (legacy && texts.isEmpty) {
+      const legacyKey = OrcaSecureStorage.legacyDefaultContainer;
+      try {
+        final old = await decodeOld(web.window.localStorage.getItem(legacyKey)!, codec);
+        return OldData(text, old, fromLegacyName: true);
+      } catch (e) {
+        if (text == null) {
+          if (e is LegacyPasswordMissing) {
+            throw LegacyPasswordRequiredException(container, legacyKey);
+          }
+          if (e is EncryptedFileWithoutKey) {
+            throw StateError('The container "$container" is encrypted. Pass its '
+                'encryptionKey or password to init.');
+          }
+        }
+        logError('Could not convert $legacyKey, left untouched ($e)');
+        if (text == null) return null;
+      }
+    }
+    return OldData(text, texts);
+  }
+
+  /// The JSON text of each value in [stored], a value of version 1 or 2.
+  static Future<Map<String, String?>> decodeOld(String stored, StorageCodec codec) async {
+    final doc = await codec.decode(_bytesOf(stored));
+    if (stored.startsWith(_prefix)) return {...splitDocument(doc.plaintext)};
+    // 1.x: not integrity-checked, so parse it fully.
+    final values = json.decode(doc.plaintext) as Map<String, dynamic>;
+    return {for (final MapEntry(:key, :value) in values.entries) key: json.encode(value)};
   }
 
   bool _exists() => localStorage.getItem(fileName) != null || _legacyUnchecked;
@@ -460,6 +530,21 @@ class LocalStorage implements WebBackend {
       await _recoverLegacy();
     }
   }
+}
+
+/// A container of version 1 or 2, as [LocalStorage.readOld] found it.
+class OldData {
+  OldData(this.stored, this.texts, {this.unreadable = false, this.fromLegacyName = false});
+
+  /// What is stored under the container's own name, if anything.
+  final String? stored;
+  final Map<String, String?> texts;
+
+  /// [stored] can not be read with the key given.
+  final bool unreadable;
+
+  /// [texts] is not from [stored], but from the default container's old name.
+  final bool fromLegacyName;
 }
 
 /// The keys whose values could not be encoded, and the first error.

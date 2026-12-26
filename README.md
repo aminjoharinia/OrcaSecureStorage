@@ -270,12 +270,17 @@ Data is kept encrypted in the browser's IndexedDB, using its WebCrypto. As with
 files, a change adds a small record to a log instead of storing everything
 again.
 
-- **Containers from version 2 stay in `localStorage`**, where that version put
-  them, and so do new ones where IndexedDB is not available. There, browsers
-  allow about 5 MB per site (`flush` throws when it is full), every save stores
-  the whole container, and saves wait 75 ms for more writes. If a container is
-  in IndexedDB and the browser does not offer it at the moment, `init` throws
-  instead of starting empty.
+- **Containers from version 2 are moved from `localStorage`** when they are
+  opened. The old value stays there for 30 days, unchanged. If a tab with the
+  old version is still open, or you go back to that version for a while, what it
+  changes is taken over; a key changed in both keeps its newer-version value.
+  The old version does not see changes made by the new one.
+- `erase` and `deleteContainer` delete the old value too. A single value you
+  `remove` stays in it until the 30 days are over.
+- Where IndexedDB is not available, `localStorage` is used as before: about
+  5 MB per site (`flush` throws when it is full), and every save stores the
+  whole container. If a container is in IndexedDB already and the browser does
+  not offer it at the moment, `init` throws instead of showing old data.
 - Call `await box.flush()` after changes you cannot afford to lose, as closing
   the tab can cut off the last save.
 - Tabs share their changes: what one tab saves appears in the others, and
