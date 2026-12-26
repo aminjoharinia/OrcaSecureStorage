@@ -136,13 +136,23 @@ bool isCurrentFormat(List<int> bytes) {
 /// Encodes and decodes container files. Keeps the derived key so PBKDF2 runs
 /// once per container, not per write.
 class StorageCodec {
-  StorageCodec(this.config, {this.compress, this.decompress});
+  StorageCodec(this.config,
+      {this.compress, this.decompress, this.compressAsync, this.decompressAsync});
 
   final StorageCodecConfig config;
 
   /// gzip on platforms that have it (`dart:io`); null writes uncompressed.
   final BytesConverter? compress;
   final BytesConverter? decompress;
+
+  /// gzip in the browser, which only has it asynchronously. Used by [encode]
+  /// and [decode] when [compress] and [decompress] are null.
+  final Future<Uint8List> Function(Uint8List bytes)? compressAsync;
+  final Future<Uint8List> Function(Uint8List bytes)? decompressAsync;
+
+  /// Documents smaller than this are not worth compressing with
+  /// [compressAsync], and versions up to 2.7.1 can still read them.
+  static const compressAsyncFrom = 64 * 1024;
 
   Uint8List? _salt;
   int _iterations = 0;
@@ -170,9 +180,13 @@ class StorageCodec {
     return key;
   }
 
-  Future<Uint8List> encode(String plaintext) {
+  Future<Uint8List> encode(String plaintext) async {
     final gz = compress;
     final bytes = utf8.encode(plaintext);
+    final gzAsync = compressAsync;
+    if (gz == null && gzAsync != null && bytes.length >= compressAsyncFrom) {
+      return _seal(await gzAsync(bytes), _flagCompressed);
+    }
     return gz == null ? _seal(bytes, 0) : _seal(gz.convert(bytes), _flagCompressed);
   }
 
@@ -356,6 +370,11 @@ class StorageCodec {
     if (flags & _flagCompressed != 0) {
       final gunzip = decompress;
       if (gunzip == null) {
+        if (decompressAsync case final gunzipAsync?) {
+          final bytes = payload is Uint8List ? payload : Uint8List.fromList(payload);
+          return DecodedDocument(utf8.decode(await gunzipAsync(bytes)),
+              needsRewrite: needsRewrite, compressed: payload);
+        }
         throw StorageRejectedException('compressed file, no decompressor here');
       }
       // Decompressed and decoded in pieces: the uncompressed bytes are never

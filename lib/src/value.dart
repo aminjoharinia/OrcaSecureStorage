@@ -3,7 +3,7 @@ import 'package:flutter/foundation.dart' show ValueListenable, VoidCallback;
 /// The container's map, with listeners told about every change. [changes]
 /// holds the last change: `{key: value}`, `{key: null}` after a remove, and
 /// after an erase `{'': null}` followed by every key that was removed, each
-/// with null.
+/// with null. On the web, everything another tab changed arrives at once.
 ///
 /// Until 2.5.0 this extended GetX's `Value`; it keeps the members that were
 /// used from it ([value], [addListener] returning a remover, [removeListener],

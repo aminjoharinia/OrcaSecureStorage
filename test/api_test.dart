@@ -61,4 +61,38 @@ void main() {
       expect(OrcaSecureStorage(container: 'cancel_reopen').read('a'), 1);
     },
   );
+
+  test('listenable and getValues show values, however they are kept', () async {
+    await OrcaSecureStorage.init(
+        container: 'shown', password: 'pw', keepWrittenObjects: false);
+    final box = OrcaSecureStorage(container: 'shown');
+    final listenable = box.listenable;
+    final Iterable<dynamic> values = box.getValues();
+    Object? seen;
+    listenable.addListener(() => seen = listenable.value!['x']);
+    await box.write('x', {'n': 1});
+    expect(seen, {'n': 1});
+    await box.writeAll({'x': 2, 'y': [3]});
+    expect(seen, 2);
+    expect(listenable.value, {'x': 2, 'y': [3]});
+    expect(values, [2, [3]]);
+    await box.close();
+  });
+
+  test('initialData is copied, not used directly', () async {
+    final box = OrcaSecureStorage(
+        container: 'initial', password: 'pw', initialData: const {'a': 1});
+    await box.initStorage;
+    await box.write('b', 2);
+    expect(box.listenable.value, {'a': 1, 'b': 2});
+    await box.close();
+
+    final mine = <String, dynamic>{'a': 1};
+    final other = OrcaSecureStorage(
+        container: 'initial_own', password: 'pw', initialData: mine);
+    await other.initStorage;
+    await other.erase();
+    expect(mine, {'a': 1});
+    await other.close();
+  });
 }

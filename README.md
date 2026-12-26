@@ -268,13 +268,17 @@ empty. See [how to recover it](doc/migration.md#files-from-other-packages).
 
 Data is kept encrypted in `localStorage`, using the browser's WebCrypto.
 
-- Browsers allow about 5 MB per site, and the web build does not compress, so
-  a container of more than about 3 MB of JSON can fail to save (`flush`
-  throws).
+- Browsers allow about 5 MB per site. Containers of 64 KB of JSON or more are
+  compressed with the browser's gzip (Chrome 80, Firefox 113, Safari 16.4 or
+  later), so how much fits depends on the data; when it is full, `flush`
+  throws.
 - Saves wait 75 ms so a burst of writes is stored once. Call
   `await box.flush()` after changes you cannot afford to lose, as closing the
   tab can cut off the last save.
-- Each tab has its own copy in memory, and tabs are not coordinated.
+- Tabs share their changes: what one tab saves appears in the others, and
+  their listeners are called. If two tabs change the same key, the last save
+  wins; changes to different keys are all kept. This needs a secure page
+  (HTTPS or localhost), and every tab must run this version of the package.
 
 ## Moving from get_storage or get_secure_storage
 

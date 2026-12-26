@@ -178,6 +178,9 @@ class OrcaSecureStorage {
   /// the object you wrote, which takes several times less memory. Then
   /// `read` returns a new object, and a change made in place to the object
   /// you wrote is not saved by [save]: write the value again instead.
+  ///
+  /// While the container is closing, this waits for [close] and then opens it
+  /// again.
   static Future<bool> init(
       {String container = defaultContainer,
       String? password,
@@ -186,6 +189,19 @@ class OrcaSecureStorage {
       Durability? durability,
       bool? keepWrittenObjects}) {
     ensureBinding();
+    if (_sync[container]?._closing case final closing?) {
+      // Copied now: the caller may clear its key once this returns.
+      final key = encryptionKey == null ? null : List<int>.of(encryptionKey);
+      Future<bool> open(Object? _) => init(
+          container: container,
+          password: password,
+          encryptionKey: key,
+          migrateUnencrypted: migrateUnencrypted,
+          durability: durability,
+          keepWrittenObjects: keepWrittenObjects);
+      // If closing fails, the container is still open and is used as it is.
+      return closing.then(open, onError: open);
+    }
     // An explicit init decides anew whether the container is encrypted.
     _closedEncrypted.remove((container, null));
     return OrcaSecureStorage(
@@ -338,8 +354,8 @@ class OrcaSecureStorage {
   final Map<Function, Function> _keyListeners = <Function, Function>{};
 
   /// Calls [callback] with the new value whenever [key] is written or
-  /// removed, and with null when [erase] removes it. Returns a function that
-  /// removes the listener.
+  /// removed, and with null when [erase] removes it. On the web, also when
+  /// another tab changed it. Returns a function that removes the listener.
   VoidCallback listenKey(String key, ValueSetter callback) {
     _checkOpen();
     listen() {
@@ -417,7 +433,8 @@ class OrcaSecureStorage {
   /// instead of after the usual short delay). Saves anything not saved yet,
   /// including changes whose save failed earlier. Throws if saving fails;
   /// the changes stay in memory and are tried again with the next write or
-  /// [flush].
+  /// [flush]. A value changed in place to something JSON cannot hold makes it
+  /// throw too, until it is corrected or removed; the other keys are saved.
   Future<void> flush() {
     _checkOpened();
     return _flushNow();
