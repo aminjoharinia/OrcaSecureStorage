@@ -7,13 +7,17 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:orca_secure_storage/orca_secure_storage.dart';
 import 'package:orca_secure_storage/src/codec.dart';
+import 'package:orca_secure_storage/src/storage/html.dart' show useIndexedDb;
 import 'package:orca_secure_storage/src/storage/web_platform.dart';
 import 'package:web/web.dart' as web;
 
 // flutter test --platform chrome test/web_storage_test.dart
 // flutter test --platform chrome --wasm test/web_storage_test.dart (Wasm)
+// The localStorage storage. See web_indexed_db_test.dart for the other one, and
+// web_both_test.dart for what they have in common.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  useIndexedDb = false;
   String? stored(String container) => web.window.localStorage.getItem(container);
 
   test('saves are delayed so a burst is stored once; flush() stores at once', () async {

@@ -4,7 +4,22 @@ const query = new URLSearchParams(location.search);
 const call = (path, body) =>
   fetch(path, body ? {method: 'POST', body: JSON.stringify(body)} : {}).then(r => r.json());
 const task = () => new Promise(r => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0); });
-const info = () => JSON.parse(bench.info());
+const idb = query.get('storage') === 'idb';
+
+// What the library noted about the stored container (see _Head).
+const head = () => new Promise((resolve, reject) => {
+  const open = indexedDB.open('orca_secure_storage');
+  open.onerror = () => reject(open.error);
+  open.onsuccess = () => {
+    const get = open.result.transaction('heads').objectStore('heads').get('bench');
+    get.onsuccess = () => { open.result.close(); resolve(get.result); };
+  };
+});
+const storedBytes = async () => {
+  if (!idb) return localStorage.getItem('bench').length;
+  const h = await head();
+  return h.snapshotBytes + h.logBytes;
+};
 
 // Time of f, and the longest the UI thread was busy during it.
 async function measure(f) {
@@ -26,7 +41,7 @@ async function measure(f) {
 async function clear() {
   localStorage.clear();
   await new Promise(r => {
-    const q = indexedDB.deleteDatabase('orca_secure_storage_prototype');
+    const q = indexedDB.deleteDatabase('orca_secure_storage');
     q.onsuccess = q.onerror = q.onblocked = r;
   });
 }
@@ -34,26 +49,27 @@ async function clear() {
 const phases = {
   async start() { await clear(); },
 
-  async fill({size, split}) {
+  async fill({size}) {
     await bench.open();
-    const result = {fill: await measure(bench.fill(size, split))};
+    const result = {fill: await measure(bench.fill(size))};
     if (result.fill.error) { await clear(); return result; }
-    result.bytes = info().bytes;
+    result.bytes = await storedBytes();
     // Some browsers round the clock to 1 ms: time many, not each.
-    const n = size > 10000 && query.get('storage') === 'local' ? 5 : 30;
+    const n = size > 10000 && !idb ? 5 : 30;
     const all = await measure(async () => { for (let i = 0; i < n; i++) await bench.update(i * 7); });
     result.update = {ms: all.ms / n, stall: all.stall};
-    if (query.get('storage') === 'idb') {
+    result.save = await measure(() => bench.saveAll());
+    if (idb) {
       // Until the log has been folded; stall while that goes on.
-      const before = info().snapshots, step = Math.min(500, size / 20);
+      const before = (await head()).base, step = Math.min(500, size / 20);
       result.fold = await measure(async () => {
-        for (let i = 0; info().snapshots === before && i < 200; i++) {
+        for (let i = 0; i < 400; i++) {
           await bench.updateMany((i * step) % (size - step), step);
           await task();
+          if ((await head()).base !== before) break;
         }
-        await bench.folded();
       });
-      result.folded = info().snapshots > before;
+      result.folded = (await head()).base !== before;
     }
     await bench.close();
     return result;
@@ -61,7 +77,7 @@ const phases = {
 
   async reopen() {
     const open = await measure(() => bench.open());
-    const length = info().length;
+    const length = bench.length();
     await bench.close();
     await clear();
     return {open, length};
@@ -71,7 +87,7 @@ const phases = {
   async reload({trials}) {
     await bench.open();
     const i = +(sessionStorage.i ?? 0);
-    if (i === 0) await bench.fill(10000, false)();
+    if (i === 0) await bench.fill(10000)();
     if (i < trials) {
       sessionStorage.i = i + 1;
       bench.put('last' + i);
@@ -101,12 +117,12 @@ const phases = {
     times.sort((x, y) => x - y);
     await call('/meet?written&tab=' + me);
     await new Promise(r => setTimeout(r, 1500));
-    const seen = info().length;
+    const seen = bench.length();
     await bench.close();
     await call('/meet?closed&' + me + '=' + seen);
     if (me === 'b') { document.body.textContent = 'Done. You can close this tab.'; window.close(); return new Promise(() => {}); }
     await bench.open();
-    const stored = info().length;
+    const stored = bench.length();
     await bench.close();
     await clear();
     return {stored, median: times[writes >> 1], slowest: times[writes - 1]};

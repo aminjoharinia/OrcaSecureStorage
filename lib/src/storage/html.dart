@@ -1,491 +1,132 @@
-import 'dart:async';
-import 'dart:convert';
-import 'dart:js_interop';
-import 'dart:typed_data';
-import 'package:flutter/widgets.dart' show AppLifecycleListener;
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:web/web.dart' as web;
-import 'package:orca_secure_storage/orca_secure_storage.dart';
 
 import '../codec.dart';
-import '../value.dart' show erasedChanges;
+import '../durability.dart';
 import '../log.dart';
-import 'web_platform.dart';
+import '../value.dart';
+import 'indexed_db.dart';
+import 'local_storage.dart';
+import 'web_backend.dart';
 
+/// Whether new containers are stored in IndexedDB. Only changed by tests and
+/// the benchmark.
+@visibleForTesting
+bool useIndexedDb = true;
+
+/// The web's storage. A new container is stored in IndexedDB. One that is in
+/// localStorage, from version 2 or because IndexedDB was not available, stays
+/// there: nothing is moved.
 class StorageImpl {
   StorageImpl(this.fileName, [this.path]);
-  web.Storage get localStorage => web.window.localStorage;
 
+  // The web has no folders: the path is ignored, here and below.
   final String? path;
   final String fileName;
-  StorageCodec _codec = StorageCodec(const StorageCodecConfig());
 
-  // localStorage holds strings: current-format values are stored as this
-  // prefix + base64.
-  static const _prefix = 'OSS:';
+  final ValueStorage<Map<String, dynamic>> subject =
+      ValueStorage<Map<String, dynamic>>(<String, dynamic>{});
 
-  ValueStorage<Map<String, dynamic>> subject = ValueStorage<Map<String, dynamic>>(<String, dynamic>{});
+  /// Set by [init]. `OrcaSecureStorage` lets nothing but reads through before.
+  late WebBackend _backend;
 
-  // Set by every change; a flush with nothing new to save does nothing.
-  bool _dirty = false;
+  /// The localStorage key that says the container was created in IndexedDB.
+  /// Without it, a browser that has IndexedDB switched off for a while would
+  /// start an empty container in localStorage, hiding the real one.
+  static String _markerOf(String container) => '$container.idb';
 
-  // What changed since the last save. Other tabs may store the container
-  // too: for these keys this tab's value wins, for all others theirs does.
-  Set<String> _dirtyKeys = <String>{};
-  bool _allDirty = false; // save(): any value may have changed in place
-  bool _cleared = false; // erased: nothing stored before counts any more
+  static bool _isMarked(String container) =>
+      web.window.localStorage.getItem(_markerOf(container)) != null;
 
-  /// The stored text this tab last read or wrote. When localStorage holds
-  /// something else, another tab has saved; comparing the two tells what it
-  /// changed.
-  String? _lastStored;
-
-  /// Saves and merges, one at a time.
-  final SaveQueue _work = SaveQueue();
-
-  /// Hears about saves of other tabs. Set while the container is open.
-  JSFunction? _storageListener;
-  bool _mergeQueued = false;
-
-  /// How long a save waits for more writes to join it. Each save encrypts
-  /// and stores the whole container, so a burst of writes is saved once.
-  static const saveDelay = Duration(milliseconds: 75);
-
-  Timer? _delay;
-  Completer<void>? _waiting;
-  bool _now = false;
-
-  // Kept for the container's lifetime; saves at once when the tab is hidden.
-  // ignore: unused_field
-  AppLifecycleListener? _lifecycle;
-
-  /// Stops listening for the app being hidden. The last flush is the
-  /// caller's.
-  Future<void> close() async {
-    web.window.removeEventListener('storage', _storageListener);
-    _storageListener = null;
-    _tabs.release();
-    _delay?.cancel();
-    _lifecycle?.dispose();
-    _lifecycle = null;
-  }
-
-  void clear() {
-    _dirty = true;
-    _cleared = true;
-    _dirtyKeys = <String>{};
-    _lastStored = null;
-    localStorage.removeItem(fileName);
-    final removed = erasedChanges(subject.value?.keys ?? const <String>[]);
-    subject
-      ..value?.clear()
-      ..changeValues(removed);
-  }
-
-  // The web has no folders: [path] is ignored by both.
-
-  /// Whether the container has a value in localStorage, its own or (for the
-  /// default container) the one stored under its name before the rename.
-  static Future<bool> hasContainer(String container, [String? path]) async {
+  Future<void> init(Map<String, dynamic>? initialData, StorageCodecConfig config,
+      Durability durability) async {
+    if (!useIndexedDb) return _initLocal(initialData, config, durability);
     final storage = web.window.localStorage;
-    return _keysOf(
-      container,
-      withCopies: false,
-    ).any((k) => storage.getItem(k) != null);
-  }
-
-  /// Removes the container's value, the 1.x value it was converted from and
-  /// the copies kept aside (`.gs`, `.rejected`), so a deleted container is
-  /// not converted again from old values. A container that is open keeps
-  /// its data in memory, and its next save stores it again.
-  static Future<void> deleteContainer(String container, [String? path]) async {
-    final storage = web.window.localStorage;
-    for (final key in _keysOf(container, withCopies: true)) {
-      storage.removeItem(key);
-    }
-  }
-
-  static List<String> _keysOf(String container, {required bool withCopies}) => [
-    container,
-    if (container == OrcaSecureStorage.defaultContainer)
-      OrcaSecureStorage.legacyDefaultContainer,
-    if (withCopies) ...['$container.gs', '$container.rejected', '$container$_checkedSuffix'],
-  ];
-
-  /// Set once the value under the default container's old name was converted,
-  /// or was left alone because this container has data of its own. Without it,
-  /// a container emptied later would get the old data back.
-  static const _checkedSuffix = '.legacy-checked';
-
-  bool get _legacyUnchecked =>
-      fileName == OrcaSecureStorage.defaultContainer &&
-      localStorage.getItem(OrcaSecureStorage.legacyDefaultContainer) != null &&
-      localStorage.getItem('$fileName$_checkedSuffix') == null;
-
-  void _markLegacyChecked() {
+    final marked = _isMarked(fileName);
+    final indexedDb = IndexedDbStorage(fileName, subject);
+    final bool exists;
     try {
-      localStorage.setItem('$fileName$_checkedSuffix', '1');
+      exists = await indexedDb.connect();
     } catch (e) {
-      // Storage full: not worth failing the open; the next one tries again.
-      logError('Could not mark the old value of $fileName as checked ($e)');
+      // Its data is there, only not now: opening it empty would hide that.
+      if (marked) rethrow;
+      logError('IndexedDB is not available, using localStorage for $fileName ($e)');
+      return _initLocal(initialData, config, durability);
     }
-  }
-
-  bool _exists() => localStorage.getItem(fileName) != null || _legacyUnchecked;
-
-  /// Up to 2.7.1 the value under the old name was not looked at: an empty
-  /// container was stored next to it. Convert it now if this one is still
-  /// empty. Never fails the open, which worked without the old value.
-  Future<void> _recoverLegacy() async {
-    if (!_legacyUnchecked) return;
-    if (subject.value!.isNotEmpty) {
-      _markLegacyChecked();
-      return;
+    if (!exists && LocalStorage.hasContainer(fileName)) {
+      await indexedDb.close();
+      return _initLocal(initialData, config, durability);
     }
-    const legacyKey = OrcaSecureStorage.legacyDefaultContainer;
-    try {
-      final doc = await _codec.decode(_bytesOf(localStorage.getItem(legacyKey)!));
-      final data = json.decode(doc.plaintext) as Map<String, dynamic>;
-      await _writeToStorage(data);
-      subject.value = data;
-      _markLegacyChecked();
-    } catch (e) {
-      logError('Could not convert $legacyKey, left untouched ($e)');
-    }
-  }
-
-  static Uint8List _bytesOf(String stored) => stored.startsWith(_prefix)
-      ? base64.decode(stored.substring(_prefix.length))
-      : utf8.encode(stored); // 1.x: JSON text
-
-  //^ Each flush rewrites the whole container, so a burst of writes awaited
-  //^ one by one used to rewrite it once per write (quadratic). Waiting
-  //^ [saveDelay] lets the burst finish first; the flushes queued behind this
-  //^ one then find nothing dirty and return. [saveNow] cuts the wait short.
-  Future<void> flush() async {
-    if (!_dirty) return;
-    if (!_now) {
-      final waiting = _waiting = Completer<void>();
-      _delay = Timer(saveDelay, waiting.complete);
-      await waiting.future;
-      _waiting = null;
-    }
-    _now = false;
-    if (!_dirty) return;
-    await _work.add(() => _locked(_save));
-  }
-
-  /// Keeps other tabs from storing this container while [job] runs.
-  Future<void> _locked(Future<void> Function() job) => _tabs.run(() async {
-        await _tabs.waitForLatest(() => _revisionOf(localStorage.getItem(fileName)));
-        await job();
-      });
-
-  late final TabLock _tabs = TabLock('orca_secure_storage:$fileName');
-
-  /// The start of a stored value: its header, which holds a random nonce (or
-  /// id, when not encrypted) and so differs for every save.
-  static String? _revisionOf(String? stored) => stored?.substring(0, stored.length < 56 ? stored.length : 56);
-
-  Future<void> _save() async {
-    await _mergeStored(saving: true);
-    final (keys, all, cleared) = (_dirtyKeys, _allDirty, _cleared);
-    _dirtyKeys = <String>{};
-    _dirty = _allDirty = _cleared = false;
-    final _Unsaved? unsaved;
-    try {
-      unsaved = await _writeToStorage(subject.value ?? {});
-    } catch (_) {
-      _dirty = true;
-      _dirtyKeys.addAll(keys);
-      _allDirty |= all;
-      _cleared |= cleared;
-      rethrow;
-    }
-    if (unsaved == null) return;
-    _dirty = true;
-    _dirtyKeys.addAll(unsaved.keys);
-    Error.throwWithStackTrace(unsaved.error, unsaved.stackTrace);
-  }
-
-  void _onStorage(web.StorageEvent event) {
-    if (event.key == fileName) _mergeSoon();
-  }
-
-  /// Takes over what other tabs stored, if anything.
-  void _mergeSoon() {
-    if (_storageListener == null || _mergeQueued) return;
-    _mergeQueued = true;
-    _work.add(() {
-      _mergeQueued = false;
-      return _mergeStored();
-    }).ignore();
-  }
-
-  /// Applies the changes another tab saved since [_lastStored] to the values
-  /// in memory and tells listeners, except for keys changed here and not
-  /// saved yet. A value that is gone (erased or deleted elsewhere) changes
-  /// nothing: an erase is followed by a save of the empty container.
-  Future<void> _mergeStored({bool saving = false}) async {
-    final stored = localStorage.getItem(fileName);
-    if (stored == null || stored == _lastStored || _cleared) return;
-    final Map<String, String> base, theirs;
-    try {
-      final last = _lastStored;
-      base = last == null ? const {} : await _textsOf(last);
-      theirs = await _textsOf(stored);
-    } catch (e) {
-      logError('Can not read what another tab stored in $fileName ($e)');
-      // About to be replaced: keep it, as opening the container would.
-      if (saving) {
-        try {
-          localStorage.setItem('$fileName.rejected', stored);
-        } catch (e) {
-          logError('Could not keep a copy of it ($e)');
-        }
-      }
-      return;
-    }
-    // Erased or closed meanwhile.
-    if (_cleared || _storageListener == null) return;
-
-    final data = subject.value!;
-    bool changedHere(String key) {
-      if (_dirtyKeys.contains(key)) return true;
-      if (!_allDirty || !data.containsKey(key)) return false;
+    if (!marked) {
       try {
-        return json.encode(data[key]) != base[key];
-      } on JsonUnsupportedObjectError {
-        return true;
+        storage.setItem(_markerOf(fileName), '1');
+      } catch (e) {
+        logError('Could not note that $fileName is in IndexedDB ($e)');
       }
     }
-
-    final changed = <String, dynamic>{};
-    for (final key in {...base.keys, ...theirs.keys}) {
-      final text = theirs[key];
-      if (text == base[key] || changedHere(key)) continue;
-      if (text != null) {
-        data[key] = changed[key] = json.decode(text);
-      } else if (data.containsKey(key)) {
-        data.remove(key);
-        changed[key] = null;
-      }
-    }
-    _lastStored = stored;
-    if (changed.isEmpty) return;
     try {
-      subject.changeValues(changed);
-    } catch (e, s) {
-      // A listener's error must not stop the save this may be part of.
-      Zone.current.handleUncaughtError(e, s);
+      await indexedDb.init(initialData, config, durability);
+    } catch (e) {
+      await indexedDb.close();
+      if (!exists && !marked) storage.removeItem(_markerOf(fileName));
+      // Go on only if nothing is stored there (no space, for example).
+      if (exists || marked || !indexedDb.creationFailed) rethrow;
+      logError('Could not create $fileName in IndexedDB, using localStorage ($e)');
+      return _initLocal(initialData, config, durability);
+    }
+    _backend = indexedDb;
+  }
+
+  Future<void> _initLocal(Map<String, dynamic>? initialData, StorageCodecConfig config,
+      Durability durability) async {
+    final local = LocalStorage(fileName, subject);
+    await local.init(initialData, config, durability);
+    _backend = local;
+  }
+
+  static Future<bool> hasContainer(String container, [String? path]) async {
+    if (LocalStorage.hasContainer(container)) return true;
+    if (!useIndexedDb) return false;
+    try {
+      return await IndexedDbStorage.hasContainer(container);
+    } catch (_) {
+      return _isMarked(container);
     }
   }
 
-  Future<Map<String, String>> _textsOf(String stored) async =>
-      splitDocument((await _codec.decode(_bytesOf(stored))).plaintext);
-
-  /// Stores pending changes without waiting for [saveDelay]: for an
-  /// explicit `flush()`, and when the tab is hidden (it may be closing).
-  void saveNow() {
-    if (!_dirty && _waiting == null) return;
-    _now = true;
-    _delay?.cancel();
-    final waiting = _waiting;
-    if (waiting != null && !waiting.isCompleted) waiting.complete();
+  /// Removes the container and every copy kept of it. One that is open in
+  /// another tab keeps its data in memory there, and its next save stores it
+  /// again.
+  static Future<void> deleteContainer(String container, [String? path]) async {
+    if (useIndexedDb) {
+      try {
+        await IndexedDbStorage.deleteContainer(container);
+      } catch (_) {
+        // Not deleted, so do not say it is.
+        if (_isMarked(container)) rethrow;
+      }
+    }
+    LocalStorage.deleteContainer(container);
+    web.window.localStorage.removeItem(_markerOf(container));
   }
 
-  T? read<T>(String key) {
-    return subject.value![key] as T?;
-  }
-
+  T? read<T>(String key) => subject.value![key] as T?;
   bool containsKey(String key) => subject.value!.containsKey(key);
-
-  T getKeys<T>() {
-    return subject.value!.keys as T;
-  }
+  T getKeys<T>() => subject.value!.keys as T;
+  T getValues<T>() => subject.value!.values as T;
 
   /// Values are decoded when the container is opened here.
   void decodeAll() {}
 
-  T getValues<T>() {
-    return subject.value!.values as T;
-  }
-
-  /// The web build re-encodes the whole container on each flush, so marking
-  /// it dirty is enough.
-  void markAllDirty() => _dirty = _allDirty = true;
-
-  Future<void> init(Map<String, dynamic>? initialData, StorageCodecConfig config,
-      Durability durability) async {
-    // localStorage has no fsync; the browser decides when it reaches disk.
-    _codec = StorageCodec(config,
-        compressAsync: hasGzip ? gzipBytes : null,
-        decompressAsync: hasGzip ? gunzipBytes : null);
-    try {
-      _lifecycle = AppLifecycleListener(onHide: saveNow, onPause: saveNow, onShow: _mergeSoon);
-    } catch (_) {
-      // No Flutter binding (plain Dart): saves still happen after the delay.
-    }
-    // A copy: the caller's map may be const, and must not change with ours.
-    subject.value = <String, dynamic>{...?initialData};
-    try {
-      // Locked: a tab that creates or converts the container must not
-      // replace what another tab opening it at the same time stored.
-      await _locked(() async {
-        if (_exists()) return _readFromStorage();
-        // Refuse initial data that cannot be stored before anything is written.
-        json.encode(subject.value);
-        await _writeToStorage(subject.value ?? {});
-      });
-    } catch (_) {
-      _lifecycle?.dispose();
-      _lifecycle = null;
-      rethrow;
-    }
-    final listener = _storageListener = _onStorage.toJS;
-    web.window.addEventListener('storage', listener);
-    _mergeSoon(); // stored between the read and now
-  }
-
-  void remove(String key) {
-    _dirty = true;
-    _dirtyKeys.add(key);
-    subject
-      ..value?.remove(key)
-      ..changeValue(key, null);
-  }
-
   /// Not used on the web, which keeps every value decoded.
   bool keepWrittenObjects = true;
 
-  void writeAll(Map<String, dynamic> values) {
-    // Refuse the whole batch if any value cannot be encoded.
-    for (final v in values.values) {
-      json.encode(v);
-    }
-    // Store everything before notifying: a listener that throws must not
-    // leave part of the batch out.
-    _dirty = true;
-    _dirtyKeys.addAll(values.keys);
-    final data = subject.value!..addAll(values);
-    values.forEach((key, value) {
-      // Skip a key that a listener has changed since; it was notified then.
-      if (identical(data[key], value)) subject.changeValue(key, value);
-    });
-  }
-
-  void write(String key, dynamic value) {
-    // Refuse a value that cannot be encoded before storing it; every flush
-    // encodes the whole container, so one bad value would stop all saves.
-    json.encode(value);
-    _dirty = true;
-    _dirtyKeys.add(key);
-    subject
-      ..value![key] = value
-      ..changeValue(key, value);
-  }
-
-  /// Stores [data]. Returns the values that could not be encoded, if any.
-  Future<_Unsaved?> _writeToStorage(Map<String, dynamic> data) async {
-    final encoded = <String, String>{};
-    // Values changed in place to something JSON cannot hold. They must not
-    // stop the other keys from being saved: they stay as last stored, and
-    // the caller makes the save fail at the end.
-    final bad = <String>{};
-    (Object, StackTrace)? badError;
-    data.forEach((key, value) {
-      try {
-        encoded[key] = json.encode(value);
-      } on JsonUnsupportedObjectError catch (e, s) {
-        bad.add(key);
-        badError ??= (e, s);
-      }
-    });
-    final stored = bad.isEmpty ? null : _lastStored;
-    if (stored != null) {
-      final last = await _textsOf(stored);
-      for (final key in bad) {
-        if (last[key] case final text?) encoded[key] = text;
-      }
-    }
-    final bytes = await _codec.encode(assembleDocument(encoded));
-    // Erased while encoding: do not bring the old data back. The erase has
-    // its own save.
-    if (_cleared) return null;
-    final text = '$_prefix${base64.encode(bytes)}';
-    localStorage.setItem(fileName, text);
-    _lastStored = text;
-    await _tabs.publish(_revisionOf(text)!);
-    if (badError case (final e, final s)?) return _Unsaved(bad, e, s);
-    return null;
-  }
-
-  Future<void> _readFromStorage() async {
-    var dataValue = localStorage.getItem(fileName);
-    var legacyKey = fileName;
-    if (dataValue == null && fileName == OrcaSecureStorage.defaultContainer) {
-      // The default container before the rename.
-      legacyKey = OrcaSecureStorage.legacyDefaultContainer;
-      dataValue = localStorage.getItem(legacyKey);
-    }
-    if (dataValue == null) {
-      await _writeToStorage(<String, dynamic>{});
-      return;
-    }
-    final isCurrent = dataValue.startsWith(_prefix);
-    final DecodedDocument doc;
-    try {
-      doc = await _codec.decode(_bytesOf(dataValue));
-      subject.value = json.decode(doc.plaintext) as Map<String, dynamic>;
-      if (legacyKey == fileName) _lastStored = dataValue;
-    } on LegacyPasswordMissing {
-      // A 1.x value that only the password can read: write nothing, so a
-      // later open with the password still converts it.
-      throw LegacyPasswordRequiredException(fileName, legacyKey);
-    } on EncryptedFileWithoutKey {
-      // Starting empty would go on unencrypted.
-      throw StateError('The container "$fileName" is encrypted. Pass its '
-          'encryptionKey or password to init.');
-    } catch (e) {
-      // Keep the unreadable value instead of destroying it, then start empty.
-      logError('Can not read box $fileName ($e)');
-      if (legacyKey == fileName) {
-        localStorage.setItem('$fileName.rejected', dataValue);
-      }
-      subject.value = <String, dynamic>{};
-      await _writeToStorage(subject.value!);
-      return;
-    }
-    // Outside the try: a conversion that cannot be stored (quota) fails the
-    // open and leaves the value as it is, instead of starting empty.
-    if (doc.needsRewrite || legacyKey != fileName) {
-      // Leave the 1.x value in place: under its own key, or copied to
-      // '<container>.gs' when the converted value replaces it.
-      if (!isCurrent && legacyKey == fileName) {
-        localStorage.setItem('$fileName.gs', dataValue);
-      }
-      await _writeToStorage(subject.value!);
-    }
-    if (legacyKey != fileName) {
-      _markLegacyChecked();
-    } else {
-      await _recoverLegacy();
-    }
-  }
-}
-
-/// The keys whose values could not be encoded, and the first error.
-class _Unsaved {
-  _Unsaved(this.keys, this.error, this.stackTrace);
-  final Set<String> keys;
-  final Object error;
-  final StackTrace stackTrace;
-}
-
-extension FirstWhereExt<T> on Iterable<T> {
-  T? firstWhereOrNull(bool Function(T element) test) {
-    for (var element in this) {
-      if (test(element)) return element;
-    }
-    return null;
-  }
+  void write(String key, dynamic value) => _backend.write(key, value);
+  void writeAll(Map<String, dynamic> values) => _backend.writeAll(values);
+  void remove(String key) => _backend.remove(key);
+  void clear() => _backend.clear();
+  void markAllDirty() => _backend.markAllDirty();
+  Future<void> flush() => _backend.flush();
+  void saveNow() => _backend.saveNow();
+  Future<void> close() => _backend.close();
 }

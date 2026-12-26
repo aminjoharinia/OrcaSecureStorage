@@ -170,7 +170,7 @@ class OrcaSecureStorage {
   /// (kept aside as `<container>.oss.rejected`) unless [migrateUnencrypted] is
   /// true, in which case it is loaded and encrypted.
   ///
-  /// [durability] (files only) decides whether saves are fsynced before they
+  /// [durability] (not in localStorage) decides whether saves are fsynced before they
   /// count as saved: [Durability.fsync] (the default) or [Durability.os].
   ///
   /// [keepWrittenObjects] (files only, default true): with false, `write`
@@ -413,7 +413,7 @@ class OrcaSecureStorage {
   }
 
   /// Completes when every change made so far is saved (for files: fsynced,
-  /// unless opened with [Durability.os]; on the web: stored right away
+  /// unless opened with [Durability.os]; in localStorage: stored right away
   /// instead of after the usual short delay). Saves anything not saved yet,
   /// including changes whose save failed earlier. Throws if saving fails;
   /// the changes stay in memory and are tried again with the next write or

@@ -266,19 +266,25 @@ empty. See [how to recover it](doc/migration.md#files-from-other-packages).
 
 ## Web
 
-Data is kept encrypted in `localStorage`, using the browser's WebCrypto.
+Data is kept encrypted in the browser's IndexedDB, using its WebCrypto. As with
+files, a change adds a small record to a log instead of storing everything
+again.
 
-- Browsers allow about 5 MB per site. Containers of 64 KB of JSON or more are
-  compressed with the browser's gzip (Chrome 80, Firefox 113, Safari 16.4 or
-  later), so how much fits depends on the data; when it is full, `flush`
-  throws.
-- Saves wait 75 ms so a burst of writes is stored once. Call
-  `await box.flush()` after changes you cannot afford to lose, as closing the
-  tab can cut off the last save.
+- **Containers from version 2 stay in `localStorage`**, where that version put
+  them, and so do new ones where IndexedDB is not available. There, browsers
+  allow about 5 MB per site (`flush` throws when it is full), every save stores
+  the whole container, and saves wait 75 ms for more writes. If a container is
+  in IndexedDB and the browser does not offer it at the moment, `init` throws
+  instead of starting empty.
+- Call `await box.flush()` after changes you cannot afford to lose, as closing
+  the tab can cut off the last save.
 - Tabs share their changes: what one tab saves appears in the others, and
   their listeners are called. If two tabs change the same key, the last save
-  wins; changes to different keys are all kept. This needs a secure page
-  (HTTPS or localhost), and every tab must run this version of the package.
+  wins; changes to different keys are all kept. Every tab must run this version
+  of the package.
+- The page must be secure (HTTPS or localhost) for encryption.
+- Browsers can delete a site's data, for example when the user clears it, or
+  Safari after seven days without a visit. Do not keep the only copy there.
 
 ## Moving from get_storage or get_secure_storage
 

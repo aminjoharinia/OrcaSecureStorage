@@ -17,9 +17,8 @@ const apps = {
 const jobs = [{phase: 'start', storage: 'idb'}];
 const started = Date.now();
 for (const size of sizes) {
-  for (const [name, storage, split] of [['localStorage', 'local', false], ['IndexedDB', 'idb', false],
-    ['IndexedDB, importAll', 'idb', true]]) {
-    jobs.push({phase: 'fill', storage, name, size, args: {size, split}}, {phase: 'reopen', storage, name, size});
+  for (const [name, storage] of [['localStorage', 'local'], ['IndexedDB', 'idb']]) {
+    jobs.push({phase: 'fill', storage, name, size, args: {size}}, {phase: 'reopen', storage, name, size});
   }
 }
 for (const storage of ['local', 'idb']) {
@@ -130,11 +129,11 @@ await finished;
 clearInterval(watch);
 await new Promise(r => setTimeout(r, 300));
 
-console.log(`\n## ${label}\n\n| Records | Storage | Import ms | One change ms | Stall during a fold ms | Open ms | Stored |`);
-console.log('|---|---|---|---|---|---|---|');
+console.log(`\n## ${label}\n\n| Records | Storage | Import ms | One change ms | save() ms | Stall during a fold ms | Open ms | Stored |`);
+console.log('|---|---|---|---|---|---|---|---|');
 for (const r of rows) {
   const failed = r.fill?.error;
-  console.log(`| ${r.size.toLocaleString('en')} | ${r.name} | ${failed ? 'fails: ' + failed.slice(0, 45) : cell(r.fill)} | ${cell(r.update)} | ${r.fold ? (r.folded ? f(r.fold.stall) : 'no fold') : '-'} | ${cell(r.open)} | ${r.bytes ? (r.bytes / 1e6).toFixed(2) + ' MB' : '-'} |`);
+  console.log(`| ${r.size.toLocaleString('en')} | ${r.name} | ${failed ? 'fails: ' + failed.slice(0, 45) : cell(r.fill)} | ${cell(r.update)} | ${cell(r.save)} | ${r.fold ? (r.folded ? f(r.fold.stall) : 'no fold') : '-'} | ${cell(r.open)} | ${r.bytes ? (r.bytes / 1e6).toFixed(2) + ' MB' : '-'} |`);
 }
 console.log('\n' + notes.join('\n'));
 if (profile) {
