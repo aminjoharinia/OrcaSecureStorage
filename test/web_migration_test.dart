@@ -311,6 +311,20 @@ void main() {
     });
   });
 
+  test('stored again after another tab deleted it: not opened empty without IndexedDB', () async {
+    final box = await open();
+    box.write('a', 1);
+    await box.flush();
+    await StorageImpl.deleteContainer(name);
+    await settle();
+    await box.flush();
+    expect(ls.getItem('$name.idb'), isNull, reason: 'nothing is stored');
+    box.write('b', 2);
+    await shut(box);
+    await withoutIndexedDb(() => expectLater(open(), throwsStateError));
+    expect(await reopened(), {'b': 2});
+  });
+
   test('tabs that move it at the same time lose nothing', () async {
     ls.setItem(name, await encoded(data));
     await Future.wait([
@@ -378,6 +392,26 @@ void main() {
         expect((await reopened())['theirs'], 3, reason: 'not merged a second time');
       });
     }
+
+    test('an erase during the merge is not undone in memory', () async {
+      final box = await open();
+      await version2(change);
+      final heard = <String, dynamic>{};
+      var erased = false;
+      IndexedDbStorage.onStep = (step) async {
+        if (step != 'merged' || erased) return;
+        erased = true;
+        box.clear();
+        box.subject.addListener(() => heard.addAll(box.subject.changes));
+      };
+      web.window.dispatchEvent(web.StorageEvent('storage', web.StorageEventInit(key: name)));
+      await settle();
+      expect(erased, isTrue);
+      expect(values(box), isEmpty);
+      expect(heard, isEmpty);
+      await shut(box);
+      expect(await reopened(), isEmpty);
+    });
 
     test('two tabs merging at the same time', () async {
       await version2(change);

@@ -128,8 +128,10 @@ The browser has no isolates or files, so this part differs:
   split into pieces of about 256 KB of JSON; when the log is folded, in the
   background, only pieces with changes are written again.
 - **Compression** uses the browser's gzip, for pieces of 64 KB or more.
-- **Memory.** Every value is decoded when the container is opened. Long work is
-  done in steps of a few milliseconds, so the page can go on drawing.
+- **Memory.** Every value is decoded when the container is opened. The stored
+  data is kept too, compressed and encrypted: it tells what another tab changed
+  from what was changed in place here. Long work is done in steps of a few
+  milliseconds, so the page can go on drawing.
 - **Tabs.** Each save checks that no other tab saved first. If one did, its
   changes are taken over and the save is tried again. Other tabs are told to
   read what is new.

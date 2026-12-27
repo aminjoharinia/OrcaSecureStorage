@@ -160,6 +160,11 @@ class IndexedDbStorage implements WebBackend {
   /// The stored state that the values are based on.
   _Head? _head;
 
+  /// The data of [_head], as it is stored (compressed and encrypted). Another
+  /// tab may have replaced it since; only this tells which values that tab
+  /// changed, and which were changed in place here.
+  _Base? _base;
+
   /// Not saved yet: the JSON text of each changed key, null if removed. These
   /// keys keep this tab's value when others save.
   Map<String, String?> _dirty = {};
@@ -182,6 +187,9 @@ class IndexedDbStorage implements WebBackend {
 
   JSFunction? _storageListener;
   bool _mergeOldQueued = false;
+
+  /// Called when a save was stored.
+  void Function()? onSaved;
 
   /// Whether [init] failed because a new container could not be stored.
   bool creationFailed = false;
@@ -360,6 +368,7 @@ class IndexedDbStorage implements WebBackend {
       opened = fresh;
     }
     _head = opened;
+    if (identical(opened, head)) _base = _Base.of(stored);
     subject.value = values;
     return true;
   }
@@ -498,30 +507,21 @@ class IndexedDbStorage implements WebBackend {
 
   void _saved(_Head head) {
     _head = head;
+    onSaved?.call();
     _channel?.postMessage(null);
     if (head.logBytes > max(minLogBytesBeforeFold, head.snapshotBytes)) _foldSoon();
   }
 
-  /// For a save(): compares every value with what is stored and marks those
-  /// that differ as changed, so that only they are saved.
+  /// For a save(): compares every value with what this tab last saw stored and
+  /// marks those that differ as changed, so that only they are saved. What
+  /// another tab stored since is not a change made here.
   Future<void> _findChangesInPlace() async {
     _checkAll = false;
     try {
-      final known = _head;
-      var texts = const <String, String?>{};
-      if (known != null && !_cleared) {
-        // As this tab last saw it: anything newer is not a change made here.
-        final stored = await _read(null);
-        if (stored == null ||
-            stored.head.log != known.log ||
-            stored.head.base > known.seq) {
-          // That state is gone. Take over the new one (none, if the container
-          // was deleted); it wins.
-          _stale = true;
-          return await _catchUp();
-        }
-        texts = await _allTexts(stored, known.seq);
-      }
+      final base = _base;
+      final texts = base == null || _cleared
+          ? const <String, String?>{}
+          : await _allTexts(base.stored, base.seq);
       final slices = Slices();
       final changed = <String, String>{};
       final keys = _data.keys.toList(growable: false);
@@ -547,6 +547,9 @@ class IndexedDbStorage implements WebBackend {
       _checkAll = true;
       rethrow;
     }
+    // With nothing to save, this is still to end with what other tabs stored.
+    _stale = true;
+    await _catchUp();
   }
 
   /// Stores [batch]: as log records, or in a new snapshot when that is no
@@ -595,7 +598,7 @@ class IndexedDbStorage implements WebBackend {
       records.add(record);
       bytes += record.length;
     }
-    return _commit(fits, (stored, transaction) {
+    final head = await _commit(fits, (stored, transaction) {
       final log = transaction.objectStore('log');
       var seq = stored!.seq;
       for (final record in records) {
@@ -610,6 +613,11 @@ class IndexedDbStorage implements WebBackend {
           logBytes: stored.logBytes + bytes,
           snapshotBytes: stored.snapshotBytes);
     });
+    if (head != null) {
+      _head = head;
+      _base!.records.addAll([for (final record in records) record.toJS]);
+    }
+    return head;
   }
 
   static String _randomId() {
@@ -646,6 +654,7 @@ class IndexedDbStorage implements WebBackend {
   /// Replaces the snapshot and the log by a snapshot of [old] with [changes],
   /// if the stored head [fits]. Pieces of [old] that nothing changed are
   /// kept as they are, unless all are to be [convert]ed to other encryption.
+  /// The new state becomes [_head] and [_base].
   Future<_Head?> _storeSnapshot(_Stored? old, String log, int seq,
       Map<String, String?> changes, bool Function(_Head? stored) fits,
       {bool convert = false,
@@ -653,7 +662,7 @@ class IndexedDbStorage implements WebBackend {
           also}) async {
     final snapshot = await _encodeSnapshot(old, log, seq, changes, convert: convert);
     await step('before storing a snapshot');
-    return _commit(fits, (_, transaction) {
+    final stored = await _commit(fits, (_, transaction) {
       transaction.objectStore('snapshots').put(snapshot.pieces, name.toJS);
       transaction.objectStore('log').delete(_keys(0));
       final head = _Head(
@@ -661,6 +670,11 @@ class IndexedDbStorage implements WebBackend {
       also?.call(transaction, head, snapshot.pieces);
       return head;
     });
+    if (stored != null) {
+      _head = stored;
+      _base = _Base(log, seq, snapshot.pieces, []);
+    }
+    return stored;
   }
 
   Future<({String log, JSArray<JSUint8Array> pieces, int bytes})> _encodeSnapshot(
@@ -775,8 +789,19 @@ class IndexedDbStorage implements WebBackend {
             snapshotBytes: snapshot.bytes);
       },
     );
+    if (folded == null) return;
+    // The same data, with fewer records to keep. Not if this tab has yet to
+    // read some of those that were folded.
+    final base = _base;
+    if (base != null &&
+        base.log == from.log &&
+        base.from <= from.seq &&
+        base.seq >= from.seq) {
+      _base = _Base(from.log, from.seq, snapshot.pieces,
+          base.records.sublist(from.seq - base.from));
+    }
     // Only if no other tab saved: then its records are still to be read.
-    if (folded != null && folded.sameAs(_head)) _head = folded;
+    if (folded.sameAs(_head)) _head = folded;
   }
 
   // ---- Reading -----------------------------------------------------------
@@ -804,48 +829,53 @@ class IndexedDbStorage implements WebBackend {
       // Deleted by another tab, or with the site's data. This tab must not
       // store the deleted data again; its own unsaved changes are kept.
       if (known == null) return;
-      _head = null;
+      _head = _base = null;
       if (!_cleared) _apply(const {}, _data.keys.toSet());
       return;
     }
     final head = stored.head;
     final slices = Slices();
-    Map<String, dynamic>? all;
-    final StorageCodec codec;
     try {
-      if (stored.snapshot != null) {
-        final (manifest, pieces) = await _checkSnapshot(stored);
-        codec = manifest.codec;
-        all = {};
-        await for (final (text, _) in _texts(pieces, manifest)) {
-          all.addAll(json.decode(text) as Map<String, dynamic>);
-          if (slices.due) await slices.pause();
-        }
-      } else {
-        codec = _codec;
-      }
-      final changes = await _changesIn(stored, codec, slices);
-      if (changes.damaged) throw _unreadable();
       final changed = <String, dynamic>{};
       final removed = <String>{};
-      if (all != null) {
-        for (final MapEntry(:key, value: text) in changes.texts.entries) {
-          text == null ? all.remove(key) : all[key] = json.decode(text);
-        }
-        // Which keys the other tab changed is not known: compare.
-        removed.addAll(_data.keys.where((key) => !all!.containsKey(key)));
-        for (final MapEntry(:key, :value) in all.entries) {
-          if (_differs(key, value)) changed[key] = value;
-          if (slices.due) await slices.pause();
-        }
-      } else {
+      final base = _base;
+      if (known != null && head.log == known.log && stored.from <= known.seq) {
+        // Everything new is in the log.
+        final newer = (
+          head: head,
+          snapshot: null,
+          from: known.seq,
+          records: stored.records.toDart.sublist(known.seq - stored.from).toJS,
+        );
+        final changes = await _changesIn(newer, _codec, slices);
+        if (changes.damaged) throw _unreadable();
         for (final MapEntry(:key, value: text) in changes.texts.entries) {
           text == null ? removed.add(key) : changed[key] = json.decode(text);
         }
+      } else {
+        // Compared with what was stored before, not with the values: those may
+        // have been changed in place here, which is not saved yet.
+        final before = base == null
+            ? const <String, String?>{}
+            : await _allTexts(base.stored, base.seq);
+        final now = await _allTexts(stored, head.seq);
+        for (final MapEntry(:key, value: text) in now.entries) {
+          if (text != null && text != before[key]) {
+            final value = json.decode(text);
+            if (_differs(key, value)) changed[key] = value;
+          }
+          if (slices.due) await slices.pause();
+        }
+        removed.addAll(before.keys.where((key) => now[key] == null));
       }
       // From here on in one step.
       if (_closed) return;
       _head = head;
+      if (stored.snapshot != null) {
+        _base = _Base.of(stored);
+      } else {
+        _base!.records.addAll(stored.records.toDart);
+      }
       if (_cleared) return; // erased here since: replaces all of it
       _apply(changed, removed);
     } catch (_) {
@@ -864,6 +894,7 @@ class IndexedDbStorage implements WebBackend {
   }
 
   void _apply(Map<String, dynamic> changed, Set<String> removed) {
+    if (_cleared) return; // erased here meanwhile: that counts for these too
     final data = _data;
     final heard = <String, dynamic>{};
     changed.forEach((key, value) {
@@ -1264,7 +1295,8 @@ class IndexedDbStorage implements WebBackend {
   }
 
   /// The stored container, or null if there is none. With [known], only what
-  /// is newer: the log records after it, if they are all still in the log.
+  /// is newer: the log records after it. All of it if the snapshot is not the
+  /// one of [_base], which must not keep records that were folded long ago.
   Future<_Stored?> _read(_Head? known) async {
     _Stored? stored;
     await _transact('readonly', (transaction, _) {
@@ -1272,7 +1304,10 @@ class IndexedDbStorage implements WebBackend {
       _get(transaction.objectStore('heads').get(name.toJS), (result) {
         final head = result as _Head?;
         if (head == null) return;
-        final newer = known != null && head.log == known.log && known.seq >= head.base;
+        final newer = known != null &&
+            head.log == known.log &&
+            known.seq >= head.base &&
+            _base?.from == head.base;
         final from = newer ? known.seq : head.base;
         final snapshot =
             newer ? null : transaction.objectStore('snapshots').get(name.toJS);
@@ -1397,6 +1432,29 @@ class IndexedDbStorage implements WebBackend {
   /// The keys of this container after [after], up to and including [upTo].
   web.IDBKeyRange _keys(int after, [num upTo = double.infinity]) =>
       web.IDBKeyRange.bound(_key(after), _key(upTo), true);
+}
+
+/// A container's data as it was stored: a snapshot and the [records] after
+/// number [from].
+class _Base {
+  _Base(this.log, this.from, this.snapshot, this.records);
+  _Base.of(_Stored stored)
+      : this(stored.head.log, stored.from, stored.snapshot!, [...stored.records.toDart]);
+
+  final String log;
+  final int from;
+  final JSArray<JSUint8Array> snapshot;
+  final List<JSUint8Array> records;
+
+  /// The last log record included.
+  int get seq => from + records.length;
+
+  _Stored get stored => (
+        head: _Head(log: log, seq: seq, base: from, logBytes: 0, snapshotBytes: 0),
+        snapshot: snapshot,
+        from: from,
+        records: [...records].toJS,
+      );
 }
 
 class _Manifest {

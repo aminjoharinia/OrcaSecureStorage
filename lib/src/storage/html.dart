@@ -45,7 +45,6 @@ class StorageImpl {
   Future<void> init(Map<String, dynamic>? initialData, StorageCodecConfig config,
       Durability durability) async {
     if (!useIndexedDb) return _initLocal(initialData, config, durability);
-    final storage = web.window.localStorage;
     final marked = _isMarked(fileName);
     final indexedDb = IndexedDbStorage(fileName, subject);
     final bool exists;
@@ -67,14 +66,20 @@ class StorageImpl {
       return _initLocal(initialData, config, durability);
     }
     await IndexedDbStorage.step('opened');
-    if (!marked) {
-      try {
-        storage.setItem(_markerOf(fileName), '1');
-      } catch (e) {
-        logError('Could not note that $fileName is in IndexedDB ($e)');
-      }
-    }
+    _mark();
+    // Another tab that deletes the container removes the marker; what this one
+    // saves afterwards stores the container again.
+    indexedDb.onSaved = _mark;
     _backend = indexedDb;
+  }
+
+  void _mark() {
+    if (_isMarked(fileName)) return;
+    try {
+      web.window.localStorage.setItem(_markerOf(fileName), '1');
+    } catch (e) {
+      logError('Could not note that $fileName is in IndexedDB ($e)');
+    }
   }
 
   Future<void> _initLocal(Map<String, dynamic>? initialData, StorageCodecConfig config,

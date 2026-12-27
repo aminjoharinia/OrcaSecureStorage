@@ -257,6 +257,74 @@ void main() {
       expect(stored, values(a));
     });
 
+    // Each makes the other tab replace the snapshot, so that the state this
+    // tab last saw is no longer stored.
+    final replacing = <String, Future<void> Function(IndexedDbStorage)>{
+      'a large batch': (box) async {
+        box.writeAll({'theirs': 2, 'large': 'x' * 200000});
+        await box.flush();
+      },
+      'a fold': (box) async {
+        box.write('theirs', 2);
+        for (var i = 0; box.snapshots < 2; i++) {
+          box.write('more$i', 'x' * 20000);
+          await box.flush();
+          await box.folded;
+        }
+      },
+    };
+    for (final MapEntry(key: how, value: replace) in replacing.entries) {
+      for (final heardFirst in [false, true]) {
+        test('save() keeps changes made in place after $how in the other tab'
+            '${heardFirst ? ', heard of before the save' : ''}', () async {
+          final a = await open();
+          a.writeAll({'mine': {'n': 1}, 'theirs': 1, 'gone': 1});
+          await a.flush();
+          final b = await open();
+          (values(b)['mine'] as Map)['n'] = 2;
+          a.remove('gone');
+          final snapshots = a.snapshots;
+          await replace(a);
+          expect(a.snapshots, greaterThan(snapshots));
+          if (heardFirst) await settle();
+          b.markAllDirty();
+          await b.flush();
+          await settle();
+          final stored = values(await open());
+          expect(stored['mine'], {'n': 2});
+          expect(stored['theirs'], 2);
+          expect(stored.containsKey('gone'), isFalse);
+          expect(values(b), stored);
+          expect(values(a), stored);
+        });
+      }
+    }
+
+    test('save() after many saves and folds here stores only what differs', () async {
+      final a = await open(), b = await open();
+      final map = {'n': 1};
+      a.write('map', map);
+      for (var i = 0; i < 40; i++) {
+        a.write('a$i', 'x' * 5000);
+        // Not awaited: folds overlap with saves of both tabs.
+        final saving = a.flush();
+        b.write('b$i', 'x' * 5000);
+        await Future.wait([saving, b.flush()]);
+      }
+      await settle();
+      expect(a.snapshots + b.snapshots, greaterThan(2));
+      map['n'] = 2;
+      final before = a.logRecords;
+      a.markAllDirty();
+      await a.flush();
+      expect(a.logRecords - before, 1);
+      expect(a.storedBytes, greaterThan(0));
+      await settle();
+      expect(values(b)['map'], {'n': 2});
+      expect(values(b).length, 81);
+      expect(values(await open()), values(a));
+    });
+
     test('an erase empties the other; keys not saved there stay', () async {
       final a = await open(), b = await open();
       a.writeAll({'x': 1, 'y': 1});
