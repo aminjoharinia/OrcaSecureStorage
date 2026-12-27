@@ -305,6 +305,9 @@ again.
   not offer it at the moment, `init` throws instead of showing old data.
 - Call `await box.flush()` after changes you cannot afford to lose, as closing
   the tab can cut off the last save.
+- The same goes for `erase`: call `await box.flush()` after it, for example when
+  the user signs out. If the tab is closed before the erase is saved, the data
+  is still there the next time.
 - Tabs share their changes: what one tab saves appears in the others, and
   their listeners are called. If two tabs change the same key, the last save
   wins; changes to different keys are all kept. Every tab must run this version
