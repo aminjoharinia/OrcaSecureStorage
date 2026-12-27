@@ -250,6 +250,9 @@ class StorageImpl {
       // The worker wrote nothing and stopped; open nothing either.
       throw LegacyPasswordRequiredException(fileName, legacy);
     }
+    if (result.legacyRejected case (final file, final reason)?) {
+      throw LegacyFileRejectedException(fileName, file, reason);
+    }
     _worker = result.port;
 
     _watchLifecycle();

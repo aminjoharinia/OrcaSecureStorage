@@ -1,5 +1,5 @@
 ## [3.0.0-dev.1]
-A pre-release: the web keeps its data in a new place. Other platforms are the same as 2.8.0. No code changes are needed.
+A pre-release: the web keeps its data in a new place. Other platforms are the same as 2.8.0, plus the fix below. No code changes are needed.
 
 - **Web: containers are stored in IndexedDB**, as an encrypted snapshot and a log of encrypted changes, like the files on other platforms. Saving one change no longer stores the whole container (10,000 records: 33 → 0.7 ms; 100,000: 498 → 0.6 ms, Chrome), and the 5 MB limit of `localStorage` is gone. `durability` now applies to the web too. Unreadable data is kept aside as for files: up to five copies, for 30 days.
   - Containers in `localStorage` are moved when they are opened, in one transaction. The old value is kept unchanged for 30 days, then deleted. If IndexedDB is not available or full, `localStorage` is used as before and the move is tried again at the next open.
@@ -8,6 +8,9 @@ A pre-release: the web keeps its data in a new place. Other platforms are the sa
 - **Web: compression in pieces.** Data is compressed in pieces of 64 KB or more. The README explains [what compression is for](README.md#what-compression-is-for).
 - **Web: tabs.** Changes are shared between tabs as in 2.8.0. A tab still running version 2 does not see the changes of this version, but what it saves is taken over. `deleteContainer`, or clearing the site's data, empties the container in other open tabs too; their own unsaved changes are kept.
 - **Web: where `localStorage` is still used**, it works as in 2.8.0, which can read what this version stores there. 2.7.1 and earlier cannot read a compressed container: they set it aside as `.rejected` and start empty.
+
+## [Unreleased]
+- **Fix: old data is no longer hidden by one failed open.** When a container had only a get_secure_storage 1.x or get_storage file, opening it with a wrong password, or without `migrateUnencrypted: true` for a file that is not encrypted, started it empty and wrote an empty container, so the old file was never converted afterwards, even with the right arguments. `init` now throws a `LegacyFileRejectedException` and writes nothing, on files and on the web; a later `init` with the right arguments converts the file. `deleteContainer` discards the old data on purpose. Files in the current format behave as before.
 
 ## [2.8.0]
 - **Web: tabs no longer overwrite each other.** Each tab saved its own copy of the whole container, so the last one to save dropped what other tabs had changed. A save now merges in what other tabs stored (for a key changed in both, the last save wins), and changes saved in one tab appear in the others and call their listeners, all keys of a save in one notification. Saves take turns with the Web Locks API; tabs still running an earlier version are not coordinated.

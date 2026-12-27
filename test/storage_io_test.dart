@@ -159,14 +159,57 @@ void main() {
     expect(await OrcaSecureStorage.hasContainer('gone'), isFalse);
   });
 
-  test('1.x unencrypted file is not loaded and left untouched', () async {
-    file('plain.gs').writeAsStringSync(json.encode({'injected': true}));
-    await OrcaSecureStorage.init(container: 'plain', password: _password);
-    final box = OrcaSecureStorage(container: 'plain');
-    expect(box.read('injected'), isNull);
-    expect(file('plain.gs').readAsStringSync(), '{"injected":true}');
-    expect(isV2('plain.oss'), isTrue);
-    expect(containsText('plain.oss', 'injected'), isFalse);
+  for (final (name, encrypted) in [('wrong password', true), ('not encrypted', false)]) {
+    test('1.x file refused ($name): init throws and writes nothing', () async {
+      final box = encrypted ? 'v1wrong' : 'v1plain';
+      const plain = '{"v":"kept"}';
+      final legacy = encrypted
+          ? await encodeLegacyDocument(await legacyKey(_password), plain)
+          : plain;
+      file('$box.gs').writeAsStringSync(legacy);
+      file('$box.bak').writeAsStringSync(legacy);
+
+      // Twice: the first failure must not change what the second one sees.
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+            OrcaSecureStorage.init(
+                container: box, password: encrypted ? 'wrong' : _password),
+            throwsA(isA<LegacyFileRejectedException>()
+                .having((e) => e.container, 'container', box)
+                .having((e) => e.file, 'file', endsWith('$box.gs'))));
+        final names = dir
+            .listSync()
+            .map((f) => f.uri.pathSegments.last)
+            .where((n) => n.startsWith('$box.'));
+        expect(names, unorderedEquals(['$box.gs', '$box.bak', '$box.osslock']));
+        expect(file('$box.gs').readAsStringSync(), legacy);
+        expect(file('$box.bak').readAsStringSync(), legacy);
+      }
+
+      // The right arguments still convert it.
+      await OrcaSecureStorage.init(
+          container: box, password: _password, migrateUnencrypted: !encrypted);
+      expect(OrcaSecureStorage(container: box).read('v'), 'kept');
+      expect(isV2('$box.oss'), isTrue);
+    });
+  }
+
+  test('a refused .gs does not stop a readable .bak from being converted', () async {
+    file('v1mix.gs').writeAsStringSync(
+        await encodeLegacyDocument(await legacyKey('other'), '{"from":"gs"}'));
+    file('v1mix.bak').writeAsStringSync(
+        await encodeLegacyDocument(await legacyKey(_password), '{"from":"bak"}'));
+    await OrcaSecureStorage.init(container: 'v1mix', password: _password);
+    expect(OrcaSecureStorage(container: 'v1mix').read('from'), 'bak');
+  });
+
+  test('deleteContainer discards a refused 1.x file', () async {
+    file('v1drop.gs').writeAsStringSync('{"v":1}');
+    await expectLater(OrcaSecureStorage.init(container: 'v1drop', password: _password),
+        throwsA(isA<LegacyFileRejectedException>()));
+    await OrcaSecureStorage.deleteContainer('v1drop');
+    await OrcaSecureStorage.init(container: 'v1drop', password: _password);
+    expect(OrcaSecureStorage(container: 'v1drop').getKeys<Iterable<String>>(), isEmpty);
   });
 
   test('migrateUnencrypted loads a plain .gs file and encrypts it', () async {
