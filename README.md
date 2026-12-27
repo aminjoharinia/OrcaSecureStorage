@@ -278,7 +278,7 @@ Data is kept encrypted in `localStorage`, using the browser's WebCrypto.
 - Tabs share their changes: what one tab saves appears in the others, and
   their listeners are called. If two tabs change the same key, the last save
   wins; changes to different keys are all kept. This needs a secure page
-  (HTTPS or localhost), and every tab must run this version of the package.
+  (HTTPS or localhost), and every tab must run 2.8.0 or later.
 
 ## Moving from get_storage or get_secure_storage
 

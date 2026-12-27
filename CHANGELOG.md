@@ -1,4 +1,4 @@
-## [Unreleased]
+## [2.8.0]
 - **Web: tabs no longer overwrite each other.** Each tab saved its own copy of the whole container, so the last one to save dropped what other tabs had changed. A save now merges in what other tabs stored (for a key changed in both, the last save wins), and changes saved in one tab appear in the others and call their listeners, all keys of a save in one notification. Saves take turns with the Web Locks API; tabs still running an earlier version are not coordinated.
 - **Web: containers of 64 KB of JSON or more are compressed** with the browser's own gzip, so more fits in the 5 MB of `localStorage`. Existing data is read as before and compressed by its next save. Going back to 2.7.1 or earlier: those versions cannot read a compressed container, and set it aside as `.rejected` and start empty. Smaller containers stay readable.
 - **Fix (web): an erase during a save is not undone by it** when the tab closes before the next save.

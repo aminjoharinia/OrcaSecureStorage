@@ -134,4 +134,4 @@ it).
 Tabs share their changes. A save first merges in what other tabs stored: for
 a key changed in both, the last save wins. Tabs take turns with the Web Locks
 API, which needs a secure page (HTTPS or localhost), and every tab must run a
-version that does this (later than 2.7.1).
+version that does this (2.8.0 or later).
