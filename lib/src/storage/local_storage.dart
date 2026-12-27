@@ -167,14 +167,16 @@ class LocalStorage implements WebBackend {
         throw StateError('The container "$container" is encrypted. Pass its '
             'encryptionKey or password to init.');
       } catch (e) {
+        _throwIfRefused(container, container, text, e);
         logError('Can not read box $container ($e)');
         return OldData(text, const {}, unreadable: true);
       }
     }
     if (legacy && texts.isEmpty) {
       const legacyKey = OrcaSecureStorage.legacyDefaultContainer;
+      final legacyText = web.window.localStorage.getItem(legacyKey)!;
       try {
-        final old = await decodeOld(web.window.localStorage.getItem(legacyKey)!, codec);
+        final old = await decodeOld(legacyText, codec);
         return OldData(text, old, fromLegacyName: true);
       } catch (e) {
         if (text == null) {
@@ -185,12 +187,22 @@ class LocalStorage implements WebBackend {
             throw StateError('The container "$container" is encrypted. Pass its '
                 'encryptionKey or password to init.');
           }
+          _throwIfRefused(container, legacyKey, legacyText, e);
         }
         logError('Could not convert $legacyKey, left untouched ($e)');
         if (text == null) return null;
       }
     }
     return OldData(text, texts);
+  }
+
+  /// Throws if [error] says that the 1.x value [stored] under [key] was refused
+  /// with these arguments (wrong password, or not encrypted). Starting empty
+  /// would hide it, and delete it after a while; a later open can convert it.
+  static void _throwIfRefused(String container, String key, String stored, Object error) {
+    if (error is StorageRejectedException && !stored.startsWith(_prefix)) {
+      throw LegacyFileRejectedException(container, key, error.message);
+    }
   }
 
   /// The JSON text of each value in [stored], a value of version 1 or 2.
@@ -507,6 +519,7 @@ class LocalStorage implements WebBackend {
       throw StateError('The container "$fileName" is encrypted. Pass its '
           'encryptionKey or password to init.');
     } catch (e) {
+      _throwIfRefused(fileName, legacyKey, dataValue, e);
       // Keep the unreadable value instead of destroying it, then start empty.
       logError('Can not read box $fileName ($e)');
       if (legacyKey == fileName) {

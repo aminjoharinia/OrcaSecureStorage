@@ -88,3 +88,6 @@ password as before.
   then deleted, so that a tab still open cannot bring erased data back.
 - With a wrong key the container starts empty, but the old value is kept, and
   used if the right key is given within the 30 days.
+  1.x data is different: with a wrong password, or if it is not encrypted and
+  `migrateUnencrypted` is off, `init` throws a `LegacyFileRejectedException`
+  and stores nothing, however long that goes on.

@@ -530,6 +530,53 @@ void main() {
       expect(await reopened(StorageCodecConfig(password: 'pw', keyBytes: key)), data);
     });
 
+    for (final encrypted in [true, false]) {
+      final kind = encrypted ? 'with a wrong password' : 'not encrypted';
+      final refused = StorageCodecConfig(password: encrypted ? 'wrong' : 'pw');
+      final right = StorageCodecConfig(password: 'pw', migrateUnencrypted: !encrypted);
+      Future<String> oldData() async => encrypted
+          ? await encodeLegacyDocument(await deriveLegacyKey('pw'), json.encode(data))
+          : json.encode(data);
+      Matcher refuses(String file) => throwsA(isA<LegacyFileRejectedException>()
+          .having((e) => e.container, 'container', name)
+          .having((e) => e.file, 'file', file));
+
+      test('1.x data $kind: throws and stores nothing, also after 30 days', () async {
+        final old = await oldData();
+        ls.setItem(name, old);
+        await expectLater(open(refused), refuses(name));
+        await expectNothingStored(old);
+        later(31);
+        await expectLater(open(refused), refuses(name));
+        await expectNothingStored(old);
+        expect(await reopened(right), data);
+      });
+
+      test('1.x data $kind, under the old default name: the same', () async {
+        name = defaultName;
+        await OrcaSecureStorage.deleteContainer(name);
+        final old = await oldData();
+        ls.setItem(oldName, old);
+        for (final days in [0, 31]) {
+          later(days);
+          await expectLater(open(refused), refuses(oldName));
+          expect(ls.getItem(oldName), old);
+          expect(ls.getItem(name), isNull);
+          expect(await stored('heads'), isNull);
+        }
+        expect(await reopened(right), data);
+      });
+
+      test('1.x data $kind, without IndexedDB: the same', () async {
+        final old = await oldData();
+        ls.setItem(name, old);
+        await withoutIndexedDb(() => expectLater(open(refused), refuses(name)));
+        await expectNothingStored(old);
+        expect(ls.getItem('$name.rejected'), isNull);
+        expect(await reopened(right), data);
+      });
+    }
+
     test('a wrong key: starts empty, and the right one still finds it', () async {
       final old = await encoded(data);
       ls.setItem(name, old);
