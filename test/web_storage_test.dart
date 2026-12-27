@@ -454,6 +454,33 @@ void main() {
       expect(box.getKeys<Iterable<String>>(), isEmpty);
     });
 
+    test('an erase in a tab that closes before saving is not undone', () async {
+      final heard = <Object?>[];
+      box.listenKey('a', heard.add);
+      other().removeItem('tabs'); // all that erase() does before its save
+      await settle();
+      expect(box.getKeys<Iterable<String>>(), isEmpty);
+      expect(heard, [null]);
+      expect(stored('tabs'), isNull);
+      box.write('mine', 1);
+      await box.flush();
+      expect(await storedData(), {'mine': 1});
+    });
+
+    test('an erase in another tab keeps changes not saved here yet', () async {
+      box.write('mine', 1);
+      other().removeItem('tabs');
+      await box.flush();
+      expect(await storedData(), {'mine': 1});
+      expect(box.containsKey('a'), isFalse);
+    });
+
+    test('localStorage.clear() in another tab empties this one', () async {
+      other().clear();
+      await settle();
+      expect(box.getKeys<Iterable<String>>(), isEmpty);
+    });
+
     test('a listener that throws does not stop the merge or the save', () async {
       // Its error is reported as uncaught (in the browser console here).
       final stop = box.listen(() => throw StateError('listener'));

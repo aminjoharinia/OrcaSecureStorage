@@ -271,14 +271,44 @@ void main() {
       expect(values(a), {'mine': 1});
     });
 
-    test('a container deleted by another tab is stored again, all of it', () async {
+    test('a container deleted by another tab becomes empty at once', () async {
       final box = await open();
       box.writeAll({'a': 1, 'b': 2});
       await box.flush();
+      final heard = <String, dynamic>{};
+      box.subject.addListener(() => heard.addAll(box.subject.changes));
       await IndexedDbStorage.deleteContainer(name);
+      await settle();
+      expect(values(box), isEmpty);
+      expect(heard, {'a': null, 'b': null});
+      await box.flush();
+      expect(await IndexedDbStorage.hasContainer(name), isFalse);
       box.write('c', 3);
       await box.flush();
-      expect(values(await open()), {'a': 1, 'b': 2, 'c': 3});
+      expect(values(await open()), {'c': 3});
+    });
+
+    test('a container deleted by another tab: only unsaved changes are stored', () async {
+      final box = await open();
+      box.writeAll({'a': 1, 'b': 2});
+      await box.flush();
+      box.write('c', 3);
+      await IndexedDbStorage.deleteContainer(name);
+      await box.flush();
+      expect(values(box), {'c': 3});
+      expect(values(await open()), {'c': 3});
+    });
+
+    test('save() does not bring back a container deleted by another tab', () async {
+      final box = await open();
+      box.writeAll({'a': 1, 'b': 2});
+      await box.flush();
+      final deleted = IndexedDbStorage.deleteContainer(name);
+      box.markAllDirty();
+      await deleted;
+      await box.flush();
+      expect(values(box), isEmpty);
+      expect(await IndexedDbStorage.hasContainer(name), isFalse);
     });
 
     test('a different key in another tab: saving throws, nothing is replaced', () async {
@@ -488,7 +518,9 @@ void main() {
       expect(request.readyState, 'done');
       box.write('b', 2);
       await box.flush();
-      expect(values(await open()), {'a': 1, 'b': 2});
+      // As in 2.8.0 with localStorage.clear(): what was deleted stays deleted.
+      expect(values(box), {'b': 2});
+      expect(values(await open()), {'b': 2});
     });
   });
 

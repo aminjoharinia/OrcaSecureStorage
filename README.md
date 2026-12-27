@@ -309,6 +309,8 @@ again.
   their listeners are called. If two tabs change the same key, the last save
   wins; changes to different keys are all kept. Every tab must run this version
   of the package.
+- If a container is deleted in another tab, or the site's data is cleared, an
+  open tab drops its copy too and keeps only changes it has not saved yet.
 - The page must be secure (HTTPS or localhost) for encryption.
 - Browsers can delete a site's data, for example when the user clears it, or
   Safari after seven days without a visit. Do not keep the only copy there.

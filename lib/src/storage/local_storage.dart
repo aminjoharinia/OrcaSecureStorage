@@ -97,8 +97,8 @@ class LocalStorage implements WebBackend {
 
   /// Removes the container's value, the 1.x value it was converted from and
   /// the copies kept aside (`.gs`, `.rejected`), so a deleted container is
-  /// not converted again from old values. A container that is open keeps
-  /// its data in memory, and its next save stores it again.
+  /// not converted again from old values. Where the container is open in
+  /// another tab, it becomes empty except for changes not saved yet.
   static void deleteContainer(String container) {
     final storage = web.window.localStorage;
     for (final key in _keysOf(container, withCopies: true)) {
@@ -281,7 +281,8 @@ class LocalStorage implements WebBackend {
   }
 
   void _onStorage(web.StorageEvent event) {
-    if (event.key == fileName) _mergeSoon();
+    // No key: the whole localStorage was cleared.
+    if (event.key == null || event.key == fileName) _mergeSoon();
   }
 
   /// Takes over what other tabs stored, if anything.
@@ -296,20 +297,21 @@ class LocalStorage implements WebBackend {
 
   /// Applies the changes another tab saved since [_lastStored] to the values
   /// in memory and tells listeners, except for keys changed here and not
-  /// saved yet. A value that is gone (erased or deleted elsewhere) changes
-  /// nothing: an erase is followed by a save of the empty container.
+  /// saved yet. A value that is gone was erased or deleted elsewhere, and
+  /// counts as an empty container: the other tab may have closed before it
+  /// saved one, and this tab must not store the erased data again.
   Future<void> _mergeStored({bool saving = false}) async {
     final stored = localStorage.getItem(fileName);
-    if (stored == null || stored == _lastStored || _cleared) return;
+    if (stored == _lastStored || _cleared) return;
     final Map<String, String> base, theirs;
     try {
       final last = _lastStored;
       base = last == null ? const {} : await _textsOf(last);
-      theirs = await _textsOf(stored);
+      theirs = stored == null ? const {} : await _textsOf(stored);
     } catch (e) {
       logError('Can not read what another tab stored in $fileName ($e)');
       // About to be replaced: keep it, as opening the container would.
-      if (saving) {
+      if (saving && stored != null) {
         try {
           localStorage.setItem('$fileName.rejected', stored);
         } catch (e) {

@@ -322,6 +322,122 @@ void main() {
     });
   });
 
+  test('deleteContainer removes the .tmp files a crash leaves behind', () async {
+    await stored('leftover');
+    final left = [for (final e in ['oss', 'ossbak', 'osslog']) file('leftover.$e.tmp')];
+    for (final f in left) {
+      f.writeAsStringSync('data');
+    }
+    await OrcaSecureStorage.deleteContainer('leftover');
+    expect(left.where((f) => f.existsSync()), isEmpty);
+  });
+
+  group('init while the container is closing', () {
+    test('waits, then opens it again', () async {
+      final old = await open('reopen');
+      old.write('a', 1);
+      final closing = old.close();
+      final key = List.of(_key);
+      final opening = [
+        OrcaSecureStorage.init(container: 'reopen', encryptionKey: key),
+        OrcaSecureStorage.init(container: 'reopen', encryptionKey: _key),
+      ];
+      key.fillRange(0, key.length, 0); // init has its own copy
+      await Future.wait([closing, ...opening]);
+      final box = OrcaSecureStorage(container: 'reopen');
+      expect(box, isNot(same(old)));
+      expect(box.read('a'), 1);
+      box.write('b', 2);
+      expect(await reopenedValue(box, 'reopen', 'b'), 2);
+    });
+
+    test('goes on with the open container if closing fails', () async {
+      final box = await open('stays');
+      final map = <String, dynamic>{};
+      await box.write('map', map);
+      map['bad'] = Object();
+      box.save();
+      final closing =
+          expectLater(box.close(), throwsA(isA<JsonUnsupportedObjectError>()));
+      expect(await OrcaSecureStorage.init(container: 'stays', encryptionKey: _key), isTrue);
+      await closing;
+      expect(OrcaSecureStorage(container: 'stays'), same(box));
+      map.remove('bad');
+      await box.write('a', 1);
+      await box.close();
+    });
+  });
+
+  group('the constructor with a path while the container is closing', () {
+    OrcaSecureStorage at(String c, {List<int>? key, String? path}) =>
+        OrcaSecureStorage(container: c, path: path ?? dir.path, encryptionKey: key);
+
+    test('returns a new instance that waits, then opens', () async {
+      final old = at('path', key: _key);
+      await old.initStorage;
+      old.write('a', 1);
+      final closing = old.close();
+      final key = List.of(_key);
+      final box = at('path', key: key);
+      key.fillRange(0, key.length, 0); // it has its own copy
+      expect(box, isNot(same(old)));
+      expect(at('path', key: _key), same(box));
+      expect(() => box.write('early', 1), throwsStateError);
+      await box.initStorage;
+      await closing;
+      expect(box.read('a'), 1);
+      await box.write('b', 2);
+      await box.close();
+      final again = at('path', key: _key);
+      await again.initStorage;
+      expect(again.listenable.value, {'a': 1, 'b': 2});
+      await again.close();
+    });
+
+    test('can open it in another folder', () async {
+      final old = at('moved', key: _key);
+      await old.initStorage;
+      await old.write('a', 1);
+      final closing = old.close();
+      final box = at('moved', key: _key, path: '${dir.path}/other');
+      await box.initStorage;
+      await closing;
+      expect(box.containsKey('a'), isFalse);
+      await box.close();
+    });
+
+    test('without the key of an encrypted container: never opens it unencrypted', () async {
+      final old = at('nokey', key: _key);
+      await old.initStorage;
+      final closing = old.close();
+      expect(at('nokey'), same(old));
+      await closing;
+      expect(() => at('nokey'), throwsStateError);
+    });
+
+    test('if closing fails, initStorage throws and the old instance stays open', () async {
+      final old = at('path_stays', key: _key);
+      await old.initStorage;
+      final map = <String, dynamic>{};
+      await old.write('map', map);
+      map['bad'] = Object();
+      old.save();
+      final closing =
+          expectLater(old.close(), throwsA(isA<JsonUnsupportedObjectError>()));
+      final box = at('path_stays', key: _key);
+      await expectLater(box.initStorage, throwsA(isA<JsonUnsupportedObjectError>()));
+      await closing;
+      expect(at('path_stays', key: _key), same(old));
+      map.remove('bad');
+      await old.write('a', 1);
+      await old.close();
+      final again = at('path_stays', key: _key);
+      await again.initStorage;
+      expect(again.read('a'), 1);
+      await again.close();
+    });
+  });
+
   test('names that differ only by case cannot share files', () async {
     final box = await open('CaseBox');
     final sameFiles = file('casebox.oss').existsSync(); // depends on the disk

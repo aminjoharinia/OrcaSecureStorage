@@ -512,13 +512,15 @@ class IndexedDbStorage implements WebBackend {
       if (known != null && !_cleared) {
         // As this tab last saw it: anything newer is not a change made here.
         final stored = await _read(null);
-        if (stored != null &&
-            (stored.head.log != known.log || stored.head.base > known.seq)) {
-          // That state is gone. Take over the new one; it wins.
+        if (stored == null ||
+            stored.head.log != known.log ||
+            stored.head.base > known.seq) {
+          // That state is gone. Take over the new one (none, if the container
+          // was deleted); it wins.
           _stale = true;
           return await _catchUp();
         }
-        if (stored != null) texts = await _allTexts(stored, known.seq);
+        texts = await _allTexts(stored, known.seq);
       }
       final slices = Slices();
       final changed = <String, String>{};
@@ -799,18 +801,11 @@ class IndexedDbStorage implements WebBackend {
     final stored = await _read(known);
     _stale = false;
     if (stored == null) {
-      // Deleted by another tab or the browser. As this tab still has the
-      // data, its next save stores all of it again.
+      // Deleted by another tab, or with the site's data. This tab must not
+      // store the deleted data again; its own unsaved changes are kept.
       if (known == null) return;
       _head = null;
-      for (final MapEntry(:key, :value) in _data.entries.toList()) {
-        if (_dirty.containsKey(key)) continue;
-        try {
-          _dirty[key] = json.encode(value);
-        } on JsonUnsupportedObjectError {
-          _bad.add(key);
-        }
-      }
+      if (!_cleared) _apply(const {}, _data.keys.toSet());
       return;
     }
     final head = stored.head;
@@ -1056,8 +1051,8 @@ class IndexedDbStorage implements WebBackend {
       }
       final base = await _baseTexts(note);
       await _catchUp();
-      // An erase is about to be saved, or, if the container was deleted in
-      // another tab, all of it. The next open does this.
+      // An erase is about to be saved, or the container was deleted in
+      // another tab. The next open does this.
       if (_cleared || _head == null) return;
       final slices = Slices();
       final batch = <String, String?>{};
@@ -1247,7 +1242,7 @@ class IndexedDbStorage implements WebBackend {
     }
   }
 
-  /// Deletes the container and the copies kept of it.
+  /// Deletes the container and the copies kept of it, and tells other tabs.
   static Future<void> deleteContainer(String container) async {
     final storage = IndexedDbStorage(container, ValueStorage({}));
     try {
@@ -1258,6 +1253,11 @@ class IndexedDbStorage implements WebBackend {
         transaction.objectStore('rejected').delete(storage._keys(0));
         transaction.objectStore('old').delete(container.toJS);
       });
+      if (web.window.has('BroadcastChannel')) {
+        web.BroadcastChannel('$databaseName:$container')
+          ..postMessage(null)
+          ..close();
+      }
     } finally {
       await storage.close();
     }

@@ -502,11 +502,13 @@ class StorageImpl {
   }
 
   /// Deletes the container's current, legacy and rejected files, so a
-  /// deleted container is not converted again from its old files.
+  /// deleted container is not converted again from its old files, and the
+  /// `.tmp` files a crash during a save leaves behind.
   Future<void> _deleteFile() async {
     final dir = await _dir();
     for (final file in [
       ..._currentFiles(dir),
+      for (final file in _currentFiles(dir)) File('${file.path}.tmp'),
       ..._legacyFiles(dir),
       ..._rejectedFiles(dir),
     ]) {

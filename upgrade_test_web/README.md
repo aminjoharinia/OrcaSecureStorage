@@ -45,6 +45,7 @@ after the data was stored in IndexedDB.
 | Chrome 159, Mac | 2.7.1 → new, JS | 13 of 13 | 53 (30) | 35 / 5 |
 | Chrome 159, Mac | 2.7.1 → new, Wasm | 13 of 13 | 96 (40) | 22 / 18 |
 | Chrome 159, Mac | unreleased 2.8 → new, JS | 13 of 13 | 47 (13) | 35 / 5 |
+| Chrome 159, Mac | 2.8.0 → new, JS (2026-12-27) | 13 of 13 | 46 (13) | 34 / 6 |
 | Safari 27.3, Mac | 2.7.1 → new, JS | 12 of 12 | 51 (14) | 27 / 13 |
 | Safari 27.3, Mac | 2.7.1 → new, Wasm | 12 of 12 | 55 (15) | 27 / 13 |
 | Chrome 145, Android emulator | 2.7.1 → new, JS | 12 of 12 | 182 (56) | 32 / 8 |

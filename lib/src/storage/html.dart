@@ -94,9 +94,8 @@ class StorageImpl {
     }
   }
 
-  /// Removes the container and every copy kept of it. One that is open in
-  /// another tab keeps its data in memory there, and its next save stores it
-  /// again.
+  /// Removes the container and every copy kept of it. Where it is open in
+  /// another tab, it becomes empty except for changes not saved yet.
   static Future<void> deleteContainer(String container, [String? path]) async {
     // First: if this stops halfway, the next open must not move the old data
     // to IndexedDB again.

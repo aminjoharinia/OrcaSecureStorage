@@ -181,6 +181,19 @@ void main() {
         expect((await open(password: 'other')).read('a'), isNull);
       });
 
+      test('init while the container is closing waits, then opens it again', () async {
+        final old = await open(encryptionKey: key);
+        old.write('a', 1);
+        final closing = old.close();
+        final box = await open(encryptionKey: key);
+        await closing;
+        expect(box, isNot(same(old)));
+        expect(box.read('a'), 1);
+        await box.write('b', 2);
+        await box.close();
+        expect((await open(encryptionKey: key)).listenable.value, {'a': 1, 'b': 2});
+      });
+
       test('encrypted and opened without its key: refused, data kept', () async {
         var box = await open(password: 'pw');
         await box.write('a', 1);
