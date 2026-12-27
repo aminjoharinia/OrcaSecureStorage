@@ -1,5 +1,6 @@
 /// How far a save goes before it counts as saved (`flush()` completes).
-/// Only affects files (not the web, where the browser decides).
+/// On the web it is passed to IndexedDB (as `strict` or `relaxed`), and the
+/// browser decides what that means; it has no effect in localStorage.
 enum Durability {
   /// Every save is fsynced: it survives an app crash, an OS crash and a
   /// power loss (as far as the device honours fsync). The default.

@@ -39,6 +39,9 @@ try {
   await OrcaSecureStorage.init(password: legacyPassword, encryptionKey: key);
 }
 ```
+With a wrong password, `init` throws a `LegacyFileRejectedException` and also
+writes nothing; call it again with the right one. An app that catches this
+must not go on as if the container were empty.
 
 
 ## Files from other packages
@@ -48,7 +51,8 @@ or GetStorage (`<container>.gs` / `<container>.bak`) are read once, written as
 default `GetSecureStorage.gs`. get_secure_storage 1.x cannot read `.oss` files.
 
 With a password, a file that is not encrypted (for example one written by
-GetStorage or without a password) is not loaded. To load such a file once and
+GetStorage or without a password) is not loaded: `init` throws a
+`LegacyFileRejectedException` and writes nothing. To load such a file once and
 encrypt it, pass `migrateUnencrypted: true`:
 ```dart
 await OrcaSecureStorage.init(password: 'strongpassword', migrateUnencrypted: true);
@@ -69,3 +73,21 @@ the container is next opened. To get the data back, rename a copy to
 `<container>.oss` and open it with the original password or key. Repeated
 `.rejected` files usually mean the app passes a different key on each start,
 for example a key from `generateKey()` that is not kept in secure storage.
+
+## Web: from version 2 to 3
+
+Version 2 kept containers in the browser's `localStorage`; version 3 moves them
+to IndexedDB when they are opened. There is nothing to do. Pass the same key or
+password as before.
+
+- The old value stays unchanged for 30 days, then it is deleted.
+- If you go back to version 2 in that time, it has the data from the day of the
+  move. What it changes is taken over when version 3 runs again; a key changed
+  in both keeps the value of version 3.
+- After an `erase`, what version 2 stores in the next 30 days is ignored and
+  then deleted, so that a tab still open cannot bring erased data back.
+- With a wrong key the container starts empty, but the old value is kept, and
+  used if the right key is given within the 30 days.
+  1.x data is different: with a wrong password, or if it is not encrypted and
+  `migrateUnencrypted` is off, `init` throws a `LegacyFileRejectedException`
+  and stores nothing, however long that goes on.

@@ -1,0 +1,15 @@
+name: web_upgrade_test
+description: Opens data of an earlier version with this one, in real browsers. Not part of the published package.
+publish_to: none
+
+environment:
+  sdk: ^3.10.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # tool/build.sh replaces this line to build the app on another version.
+  orca_secure_storage: {path: ..}
+
+dev_dependencies:
+  flutter_lints: ^6.0.0

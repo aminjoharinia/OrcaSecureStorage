@@ -7,13 +7,17 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:orca_secure_storage/orca_secure_storage.dart';
 import 'package:orca_secure_storage/src/codec.dart';
+import 'package:orca_secure_storage/src/storage/html.dart' show useIndexedDb;
 import 'package:orca_secure_storage/src/storage/web_platform.dart';
 import 'package:web/web.dart' as web;
 
 // flutter test --platform chrome test/web_storage_test.dart
 // flutter test --platform chrome --wasm test/web_storage_test.dart (Wasm)
+// The localStorage storage. See web_indexed_db_test.dart for the other one, and
+// web_both_test.dart for what they have in common.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  useIndexedDb = false;
   String? stored(String container) => web.window.localStorage.getItem(container);
 
   test('saves are delayed so a burst is stored once; flush() stores at once', () async {
@@ -93,6 +97,48 @@ void main() {
     await OrcaSecureStorage.init(container: 'v1web', password: 'pw', encryptionKey: key);
     expect(OrcaSecureStorage(container: 'v1web').read('v'), 'kept');
     expect(ls.getItem('v1web.gs'), legacy);
+  });
+
+  for (final (name, encrypted) in [('wrong password', true), ('not encrypted', false)]) {
+    test('1.x value refused ($name): init throws and writes nothing', () async {
+      final ls = web.window.localStorage;
+      const box = 'v1refused';
+      await OrcaSecureStorage.deleteContainer(box);
+      const plain = '{"v":"kept"}';
+      final legacy = encrypted
+          ? await encodeLegacyDocument(await deriveLegacyKey('pw'), plain)
+          : plain;
+      ls.setItem(box, legacy);
+
+      // Twice: the first failure must not change what the second one sees.
+      for (var i = 0; i < 2; i++) {
+        await expectLater(
+            OrcaSecureStorage.init(container: box, password: encrypted ? 'wrong' : 'pw'),
+            throwsA(isA<LegacyFileRejectedException>()
+                .having((e) => e.container, 'container', box)
+                .having((e) => e.file, 'file', box)));
+        expect(ls.getItem(box), legacy);
+        expect(ls.getItem('$box.gs'), isNull);
+        expect(ls.getItem('$box.rejected'), isNull);
+      }
+
+      await OrcaSecureStorage.init(
+          container: box, password: 'pw', migrateUnencrypted: !encrypted);
+      expect(OrcaSecureStorage(container: box).read('v'), 'kept');
+      expect(ls.getItem('$box.gs'), legacy);
+      await OrcaSecureStorage(container: box).close();
+    });
+  }
+
+  test('a current value with a wrong password is still set aside', () async {
+    final ls = web.window.localStorage;
+    await OrcaSecureStorage.deleteContainer('curwrong');
+    await OrcaSecureStorage.init(container: 'curwrong', password: 'pw');
+    await OrcaSecureStorage(container: 'curwrong').close();
+    final value = ls.getItem('curwrong');
+    await OrcaSecureStorage.init(container: 'curwrong', password: 'wrong');
+    expect(ls.getItem('curwrong.rejected'), value);
+    await OrcaSecureStorage(container: 'curwrong').close();
   });
 
   test('hasContainer and deleteContainer use localStorage', () async {

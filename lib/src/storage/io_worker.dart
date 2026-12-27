@@ -88,13 +88,17 @@ class WorkerInit {
 /// First message from the worker.
 class WorkerReady {
   WorkerReady(this.port, this.hasData, this.warnings,
-      {this.legacyPasswordRequired, this.error});
+      {this.legacyPasswordRequired, this.legacyRejected, this.error});
   final SendPort port;
 
   /// The 1.x file that could not be read because no password was given, when
   /// that left the container without data. The worker then writes nothing
   /// and stops, and the container is not opened.
   final String? legacyPasswordRequired;
+
+  /// The 1.x or get_storage file that was refused, and why, when that left
+  /// the container without data. Handled like [legacyPasswordRequired].
+  final (String file, String reason)? legacyRejected;
 
   /// Why the container could not be opened. The worker then stops, and
   /// `init` throws this.
@@ -238,9 +242,10 @@ Future<void> storageWorkerMain(WorkerInit init) async {
     return;
   }
   final needsPassword = document == null ? worker.legacyPasswordMissing : null;
+  final rejected = document == null ? worker.legacyRejected : null;
   init.replyTo.send(WorkerReady(port.sendPort, document != null, warnings,
-      legacyPasswordRequired: needsPassword));
-  if (needsPassword != null) {
+      legacyPasswordRequired: needsPassword, legacyRejected: rejected));
+  if (needsPassword != null || rejected != null) {
     // Nothing was written; stop without creating any file.
     port.close();
     return;
@@ -321,6 +326,10 @@ class _Worker {
   /// A 1.x file found while converting that needs the password, which was
   /// not given ([LegacyPasswordMissing]).
   String? legacyPasswordMissing;
+
+  /// The first 1.x or get_storage file refused while converting (wrong
+  /// password, or not encrypted), and why.
+  (String file, String reason)? legacyRejected;
 
   // Every file operation runs through here, one at a time: appends, idle
   // compaction and background compaction never interleave.
@@ -450,7 +459,8 @@ class _Worker {
   /// Reads the first readable 1.x file pair and writes it in the current
   /// format. The 1.x files are left as they are. Returns null when there is
   /// nothing to convert; then [legacyPasswordMissing] names a 1.x file that
-  /// needs the password, if there was one.
+  /// needs the password, and [legacyRejected] one that was refused, if there
+  /// was one: starting empty would hide it from every later open.
   Future<String?> _convertLegacy(List<String> warnings) async {
     final paths = init.legacyPaths;
     for (var i = 0; i + 1 < paths.length; i += 2) {
@@ -466,6 +476,9 @@ class _Worker {
           return snapshot.text;
         } on LegacyPasswordMissing {
           legacyPasswordMissing ??= file.path;
+        } on StorageRejectedException catch (e) {
+          legacyRejected ??= (file.path, e.message);
+          warnings.add('Could not read ${file.path}, left untouched ($e)');
         } on FileSystemException {
           // Unreadable for now, or the converted file could not be written.
           // Starting empty would hide the 1.x file from every later open.

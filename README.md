@@ -30,7 +30,7 @@ larger data use several containers or a database such as SQLite.
 | ⚡ **Instant reads** | `read` is synchronous and answers from memory. |
 | 🧵 **Smooth UI** | Compression, encryption and file writes run on a background isolate. A write encodes only the value you changed. |
 | 💾 **Crash-safe** | Changes go to a log, and snapshots are replaced atomically. A half-written change is detected and ignored. |
-| 📦 **Compact files** | Data is compressed before it is encrypted: record-like JSON takes about a tenth of its size on disk. |
+| 📦 **Compact files** | Data is compressed before it is encrypted: record-like JSON takes about a tenth of its size on disk. [Why](#what-compression-is-for) |
 | 🔔 **Listeners** | Watch the whole container or one key. Works with `ValueListenableBuilder`. |
 | 🗂️ **Containers** | Separate stores by name, for example one per user, each with its own key. |
 | 🔄 **Migration** | Converts files from `get_storage` and `get_secure_storage` 1.x when first opened. |
@@ -223,6 +223,28 @@ same with 50 entries or 10,000. The log is folded into a compressed snapshot
 when writes pause. More in [How it works](doc/how_it_works.md), including
 memory use and files.
 
+### What compression is for
+
+Your data is stored as JSON, which repeats itself a lot: every record spells out
+the same field names again. Compression (gzip) removes that repetition before
+the data is encrypted.
+
+- **It takes less space.** Records usually shrink to between a tenth and a
+  fifth of their JSON. Text that hardly repeats, such as random IDs or images
+  stored as base64, shrinks much less.
+- **There is less to encrypt, write and read**, and it is the reason a large
+  container stays small in a browser, where space is limited.
+- **It loses nothing.** You read back exactly what you wrote.
+
+It is automatic, with nothing to set. Snapshots are compressed; the small
+records in the change log are not, as that would gain little. On the web, pieces
+under 64 KB are left as they are, and a browser without gzip (before Chrome 80,
+Firefox 113 or Safari 16.4) stores everything uncompressed.
+
+Compression is **not** what protects your data: that is the encryption, and only
+if you pass a key or a password. What compression means for secrets is under
+[Security](#security).
+
 ## Performance
 
 ![Time for 100,000 entries, OrcaSecureStorage against encrypted Hive CE. Write: 252 ms and 3.3 s. Delete: 103 ms and 2.7 s. Open and read: 257 and 345 ms. Read: 56 and 88 ms. Longest UI stall while opening: 5 and 908 ms.](doc/images/performance.png)
@@ -266,19 +288,37 @@ empty. See [how to recover it](doc/migration.md#files-from-other-packages).
 
 ## Web
 
-Data is kept encrypted in `localStorage`, using the browser's WebCrypto.
+Data is kept encrypted in the browser's IndexedDB, using its WebCrypto. As with
+files, a change adds a small record to a log instead of storing everything
+again.
 
-- Browsers allow about 5 MB per site. Containers of 64 KB of JSON or more are
-  compressed with the browser's gzip (Chrome 80, Firefox 113, Safari 16.4 or
-  later), so how much fits depends on the data; when it is full, `flush`
-  throws.
-- Saves wait 75 ms so a burst of writes is stored once. Call
-  `await box.flush()` after changes you cannot afford to lose, as closing the
-  tab can cut off the last save.
+- **Containers from version 2 are moved from `localStorage`** when they are
+  opened. The old value stays there for 30 days, unchanged. If a tab with the
+  old version is still open, or you go back to that version for a while, what it
+  changes is taken over; a key changed in both keeps its newer-version value.
+  The old version does not see changes made by the new one.
+- `erase` and `deleteContainer` delete the old value too. A single value you
+  `remove` stays in it until the 30 days are over.
+- Where IndexedDB is not available, `localStorage` is used as before: about
+  5 MB per site (`flush` throws when it is full), and every save stores the
+  whole container. If a container is in IndexedDB already and the browser does
+  not offer it at the moment, `init` throws instead of showing old data.
+- Call `await box.flush()` after changes you cannot afford to lose, as closing
+  the tab can cut off the last save.
+- The same goes for `erase`: call `await box.flush()` after it, for example when
+  the user signs out. If the tab is closed before the erase is saved, the data
+  is still there the next time.
 - Tabs share their changes: what one tab saves appears in the others, and
   their listeners are called. If two tabs change the same key, the last save
-  wins; changes to different keys are all kept. This needs a secure page
-  (HTTPS or localhost), and every tab must run 2.8.0 or later.
+  wins; changes to different keys are all kept. Every tab must run this version
+  of the package.
+- If a container is deleted in another tab, or the site's data is cleared, an
+  open tab drops its copy too and keeps only changes it has not saved yet.
+- The page must be secure (HTTPS or localhost) for encryption.
+- Tested in Chrome and Firefox (JS and Wasm) and in Safari on a Mac, and in
+  Chrome on an Android phone (JS and Wasm); not yet on an iPhone.
+- Browsers can delete a site's data, for example when the user clears it, or
+  Safari after seven days without a visit. Do not keep the only copy there.
 
 ## Moving from get_storage or get_secure_storage
 

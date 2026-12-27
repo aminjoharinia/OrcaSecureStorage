@@ -27,6 +27,36 @@ class LegacyPasswordRequiredException implements Exception {
       'call deleteContainer("$container") to discard it.';
 }
 
+/// Thrown by `OrcaSecureStorage.init` when a container has no file in the
+/// current format yet and the file found for it from get_secure_storage 1.x
+/// or get_storage was refused: the `password` is wrong (or the file was
+/// changed), or the file is not encrypted and `migrateUnencrypted` is off.
+///
+/// Nothing is written: the old file stays as it is and the container is not
+/// opened, so a later `init` with the right arguments still converts it.
+///
+/// To discard the old data on purpose, call
+/// `OrcaSecureStorage.deleteContainer(container)` and open it again.
+class LegacyFileRejectedException implements Exception {
+  LegacyFileRejectedException(this.container, this.file, this.reason);
+
+  /// The container that was being opened.
+  final String container;
+
+  /// The file that was refused (a path, or a localStorage key on the web).
+  final String file;
+
+  /// Why it was refused.
+  final String reason;
+
+  @override
+  String toString() => 'LegacyFileRejectedException: container "$container" '
+      'has a file from an earlier package ($file) that was refused: $reason. '
+      'Pass the right `password`, or `migrateUnencrypted: true` for a file '
+      'that is not encrypted, or call deleteContainer("$container") to '
+      'discard it.';
+}
+
 /// Thrown by `OrcaSecureStorage.init` and `deleteContainer` when the
 /// container's files are already in use by another opener: another process
 /// (a second copy of a desktop app, an app extension), or another isolate or

@@ -200,11 +200,16 @@ class OrcaSecureStorage {
   /// be called again. If the container has no current file and its 1.x file is
   /// encrypted but no [password] was given, this throws a
   /// [LegacyPasswordRequiredException] and writes nothing, so the 1.x file
-  /// can still be converted by a later call with the password. When encrypted, a file that is not encrypted is rejected
-  /// (kept aside as `<container>.oss.rejected`) unless [migrateUnencrypted] is
-  /// true, in which case it is loaded and encrypted.
+  /// can still be converted by a later call with the password. The same goes
+  /// for a 1.x or get_storage file refused because the [password] is wrong or
+  /// because it is not encrypted: this throws a [LegacyFileRejectedException].
   ///
-  /// [durability] (files only) decides whether saves are fsynced before they
+  /// When encrypted, a file that is not encrypted is refused unless
+  /// [migrateUnencrypted] is true, in which case it is loaded and encrypted.
+  /// A refused file in the current format is kept aside as
+  /// `<container>.oss.rejected` and the container starts empty.
+  ///
+  /// [durability] (not in localStorage) decides whether saves are fsynced before they
   /// count as saved: [Durability.fsync] (the default) or [Durability.os].
   ///
   /// [keepWrittenObjects] (files only, default true): with false, `write`
@@ -463,7 +468,7 @@ class OrcaSecureStorage {
   }
 
   /// Completes when every change made so far is saved (for files: fsynced,
-  /// unless opened with [Durability.os]; on the web: stored right away
+  /// unless opened with [Durability.os]; in localStorage: stored right away
   /// instead of after the usual short delay). Saves anything not saved yet,
   /// including changes whose save failed earlier. Throws if saving fails;
   /// the changes stay in memory and are tried again with the next write or

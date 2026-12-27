@@ -801,3 +801,7 @@ int crc32(List<int> bytes, [int crc = 0]) {
   }
   return (c ^ 0xFFFFFFFF) & 0xFFFFFFFF;
 }
+
+/// Whether [bytes], a file in the current format, is encrypted.
+bool isEncryptedFile(List<int> bytes) =>
+    isCurrentFormat(bytes) && bytes.length > 4 && bytes[4] & _flagEncrypted != 0;
