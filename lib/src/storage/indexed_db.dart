@@ -523,25 +523,20 @@ class IndexedDbStorage implements WebBackend {
           ? const <String, String?>{}
           : await _allTexts(base.stored, base.seq);
       final slices = Slices();
-      final changed = <String, String>{};
-      final keys = _data.keys.toList(growable: false);
-      final values = _data.values.toList(growable: false);
-      for (var i = 0; i < keys.length; i++) {
-        final key = keys[i];
-        try {
-          final text = json.encode(values[i]);
-          if (text != texts[key]) changed[key] = text;
-        } on JsonUnsupportedObjectError {
-          if (identical(_data[key], values[i])) _bad.add(key);
+      for (final key in _data.keys.toList(growable: false)) {
+        // Read now: it may have been written, removed or erased meanwhile.
+        if (_data.containsKey(key)) {
+          try {
+            final text = json.encode(_data[key]);
+            // A value that was written but not saved yet can have been changed
+            // in place since, too.
+            final known = _dirty.containsKey(key) ? _dirty[key] : texts[key];
+            if (text != known) _dirty[key] = text;
+          } on JsonUnsupportedObjectError {
+            _bad.add(key);
+          }
         }
         if (slices.due) await slices.pause();
-      }
-      // Not those written or removed meanwhile.
-      for (var i = 0; i < keys.length; i++) {
-        final key = keys[i];
-        final text = changed[key];
-        if (text == null || _dirty.containsKey(key)) continue;
-        if (_data.containsKey(key)) _dirty[key] = text;
       }
     } catch (_) {
       _checkAll = true;

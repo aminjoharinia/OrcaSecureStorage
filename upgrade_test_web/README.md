@@ -16,8 +16,21 @@ tool/build.sh new "{path: $(cd .. && pwd)}" build/new
 node tool/upgrade.mjs build/old build/new chrome
 ```
 
-`safari` opens tabs in Safari; keep it in front. `android` uses Chrome on the
-device or emulator that `adb` is connected to.
+`chrome` and `firefox` run without a window, with a fresh profile. `safari`
+opens tabs in Safari; keep it in front. `android` uses Chrome on the device or
+emulator that `adb` is connected to.
+
+## The package's web tests in Firefox
+
+`flutter test` only starts Chrome. `tool/firefox.mjs` takes its place and opens
+the tests in Firefox, also without a window. From the package's folder:
+
+```bash
+CHROME_EXECUTABLE="$PWD/upgrade_test_web/tool/firefox.mjs" flutter test --platform chrome test/web_storage_test.dart test/web_both_test.dart test/web_indexed_db_test.dart test/web_migration_test.dart
+```
+
+Not with `--wasm`: Flutter turns Wasm off in Firefox by default, and then even an
+empty test never loads. The upgrade test turns it on (`web/index.html`).
 
 ## What is checked
 
@@ -31,13 +44,13 @@ device or emulator that `adb` is connected to.
   erased data back.
 - Two tabs updated at the same time.
 - The page reloaded at 40 moments during the move.
-- Chrome on the Mac only: the browser killed right after a `flush`.
+- Chrome and Firefox on the Mac only: the browser killed right after a `flush`.
 
-## Results, 2026-12-26
+## Results, 2026-12-26 and 27
 
 Apple M4 Pro. "Move" is the time to open and move the 11,000 records and, in
-brackets, the longest the page was blocked, in ms (the three Chrome runs on the
-Mac ran at once). "Interrupted" is how many of the 40 reloads came before /
+brackets, the longest the page was blocked, in ms (the first three Chrome runs
+ran at once, the Firefox runs two at a time). "Interrupted" is how many of the 40 reloads came before /
 after the data was stored in IndexedDB.
 
 | Browser | Upgrade | Passed | Move | Interrupted |
@@ -46,12 +59,21 @@ after the data was stored in IndexedDB.
 | Chrome 159, Mac | 2.7.1 → new, Wasm | 13 of 13 | 96 (40) | 22 / 18 |
 | Chrome 159, Mac | unreleased 2.8 → new, JS | 13 of 13 | 47 (13) | 35 / 5 |
 | Chrome 159, Mac | 2.8.0 → new, JS (2026-12-27) | 13 of 13 | 46 (13) | 34 / 6 |
+| Chrome 159, Mac | 2.8.0 → new, JS (after the fixes of 2026-12-27) | 13 of 13 | 43 (13) | 21 / 19 |
+| Firefox 162, Mac | 2.7.1 → new, JS | 13 of 13 | 68 (15) | 25 / 15 |
+| Firefox 162, Mac | 2.7.1 → new, Wasm | 13 of 13 | 141 (27) | 25 / 15 |
+| Firefox 162, Mac | 2.8.0 → new, JS | 13 of 13 | 65 (15) | 25 / 15 |
+| Firefox 162, Mac | 2.8.0 → new, Wasm | 13 of 13 | 92 (20) | 25 / 15 |
 | Safari 27.3, Mac | 2.7.1 → new, JS | 12 of 12 | 51 (14) | 27 / 13 |
-| Safari 27.3, Mac | 2.7.1 → new, Wasm | 12 of 12 | 55 (15) | 27 / 13 |
+| Safari 27.3, Mac | 2.7.1 → new, Wasm (probably ran as JS, see below) | 12 of 12 | 55 (15) | 27 / 13 |
 | Chrome 145, Android emulator | 2.7.1 → new, JS | 12 of 12 | 182 (56) | 32 / 8 |
 
 With the commit before the migration as the new version, 11 of the 13 fail.
 
-Not tested: Firefox, iPhone, a real phone. The runs in Safari with Wasm and on
+The package's web tests pass in Firefox 162 too (JS).
+
+Not tested: iPhone, a real phone, and Safari and Android since the fixes of
+2026-12-27. Flutter runs the JS of a Wasm build in Safari unless told otherwise,
+which this test did not do or check at the time. The runs in Safari with Wasm and on
 Android were made before one check was corrected: for the container named "key"
 the old value was not compared. It was for the other four.

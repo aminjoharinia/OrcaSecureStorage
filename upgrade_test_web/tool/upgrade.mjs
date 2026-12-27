@@ -1,7 +1,7 @@
-// Usage: node tool/upgrade.mjs <old build> <new build> <chrome|safari|android>
+// Usage: node tool/upgrade.mjs <old build> <new build> <chrome|firefox|safari|android>
 // Serves the old build, then the new one, from the same address, as an update
 // of a web app does, and checks what happens to the data.
-//   chrome   headless, with a fresh profile
+//   chrome, firefox  headless, with a fresh profile
 //   safari   in tabs of the running app; keep it in front
 //   android  in Chrome of the device or emulator that adb is connected to
 import {spawn, execFileSync} from 'node:child_process';
@@ -9,6 +9,7 @@ import {createServer} from 'node:http';
 import {readFile, mkdtemp, rm} from 'node:fs/promises';
 import {homedir, tmpdir} from 'node:os';
 import {join, extname} from 'node:path';
+import {connectFirefox, newProfile, startFirefox} from './firefox.mjs';
 
 const [oldBuild, newBuild, browser] = process.argv.slice(2);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -17,6 +18,7 @@ const adb = process.env.ADB ?? join(homedir(), 'Library/Android/sdk/platform-too
 // ---- Server ---------------------------------------------------------------
 
 let deployed = oldBuild;
+let wasm = false; // whether the new build ran as Wasm: a browser may get its JS instead
 const tabs = {};
 class Tab {
   constructor(id) { this.id = id; tabs[id] = this; }
@@ -59,6 +61,7 @@ const server = createServer(async (q, r) => {
   const path = url.pathname === '/' ? '/index.html' : url.pathname;
   try {
     const content = await readFile(join(deployed, path));
+    if (deployed === newBuild && path === '/main.dart.wasm') wasm = true;
     r.writeHead(200, {'content-type': types[extname(path)] ?? 'application/octet-stream', 'cache-control': 'no-store',
       'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp'}).end(content);
   } catch { r.writeHead(404).end(); }
@@ -68,11 +71,18 @@ const port = server.address().port, site = `http://localhost:${port}/`;
 
 // ---- Browsers -------------------------------------------------------------
 
-let chrome, profile, debugPort;
+let running, profile, debugPort, openInFirefox;
+const headless = browser === 'chrome' || browser === 'firefox';
+async function start() {
+  if (browser === 'chrome') return startChrome();
+  debugPort = 9600 + Math.floor(Math.random() * 300);
+  running = startFirefox(profile, `--remote-debugging-port=${debugPort}`, 'about:blank');
+  openInFirefox = await connectFirefox(debugPort);
+}
 async function startChrome() {
   debugPort = 9600 + Math.floor(Math.random() * 300);
   if (await fetch(`http://127.0.0.1:${debugPort}/json/version`).catch(() => null)) return startChrome();
-  chrome = spawn(process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  running = spawn(process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     ['--headless=new', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profile}`, '--no-first-run',
       '--disable-background-timer-throttling', '--disable-renderer-backgrounding', 'about:blank'], {stdio: 'ignore'});
   for (;;) {
@@ -83,7 +93,8 @@ async function startChrome() {
 }
 async function openTab(id) {
   const tab = new Tab(id), hello = tab.hello(), url = `${site}?tab=${id}`;
-  if (browser === 'safari') spawn('open', ['-a', 'Safari', url]);
+  if (browser === 'firefox') await openInFirefox(url);
+  else if (browser === 'safari') spawn('open', ['-a', 'Safari', url]);
   else if (browser === 'android') {
     execFileSync(adb, ['shell', `am start -a android.intent.action.VIEW -n com.android.chrome/com.google.android.apps.chrome.Main --ez create_new_tab true -d '${url}'`]);
   } else {
@@ -139,13 +150,16 @@ const watch = setInterval(() => {
   last = Date.now();
   for (const tab of Object.values(tabs)) tab.fail?.(new Error('no answer for 40 s'));
 }, 1000);
-const stop = () => { if (chrome) chrome.kill(); };
+const stop = () => { if (running) running.kill(); };
 process.on('exit', stop);
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => process.exit(1));
 
 // ---- Scenarios ------------------------------------------------------------
 
-if (browser === 'chrome') { profile = await mkdtemp(join(tmpdir(), 'upgrade-')); await startChrome(); }
+if (headless) {
+  profile = browser === 'firefox' ? await newProfile() : await mkdtemp(join(tmpdir(), 'upgrade-'));
+  await start();
+}
 if (browser === 'android') execFileSync(adb, ['reverse', `tcp:${port}`, `tcp:${port}`]);
 const a = await openTab('a');
 const oldVersion = a.version;
@@ -159,7 +173,7 @@ for (const [name, access] of Object.entries(accesses)) {
 await open(a, 'OrcaSecureStorage', 'key'); await set(a, 'OrcaSecureStorage', data);
 // Close to what fits for 2.7.1.
 await open(a, 'large', 'key'); await set(a, 'large', records(11000));
-const before = await a.ask(`return Object.fromEntries(Object.keys(localStorage).map(k => [k, localStorage.getItem(k)]))`);
+const before = await a.ask(`return Object.fromEntries(Array.from(localStorage, (_, i) => localStorage.key(i)).map(k => [k, localStorage.getItem(k)]))`);
 await deploy(newBuild, a);
 if (a.version !== 'new') throw new Error('the new version was not loaded');
 
@@ -277,7 +291,8 @@ await scenario('the page is closed at any moment during the move', async () => {
     await a.reload();
     await a.ask(`localStorage.removeItem('cut.idb');
       await new Promise(r => { const q = indexedDB.deleteDatabase('orca_secure_storage'); q.onsuccess = r; })`);
-    const delay = uncut * i / n;
+    // Further than the move took: with a new database it takes a little longer.
+    const delay = 1.6 * uncut * i / n;
     await a.leave(`app.open('cut', 'key'); const end = performance.now() + ${delay};
       const c = new MessageChannel();
       c.port1.onmessage = () => performance.now() < end ? c.port2.postMessage(0) : location.reload();
@@ -291,17 +306,17 @@ await scenario('the page is closed at any moment during the move', async () => {
   return `${n} times: ${n - already} before the data was stored, ${already} after`;
 });
 
-if (browser === 'chrome') {
+if (headless) {
   await scenario('the browser is killed right after a flush', async () => {
     await deploy(oldBuild, a);
     await open(a, 'killed', 'key'); await set(a, 'killed', data);
-    await sleep(6000); // Chrome writes localStorage to disk a little later
+    await sleep(6000); // localStorage is written to disk a little later
     await deploy(newBuild, a);
     await open(a, 'killed', 'key');
     await set(a, 'killed', {after: 1});
-    const exited = new Promise(r => chrome.on('exit', r));
-    chrome.kill('SIGKILL'); await exited;
-    await startChrome();
+    const exited = new Promise(r => running.on('exit', r));
+    running.kill('SIGKILL'); await exited;
+    await start();
     const c = await openTab('c');
     await open(c, 'killed', 'key');
     equal(await dump(c, 'killed'), {...data, after: 1});
@@ -312,12 +327,12 @@ if (browser === 'chrome') {
 }
 
 for (const tab of Object.values(tabs)) tab.respond?.({});
-console.log(`\n### ${oldVersion} → ${newBuild.includes('wasm') ? 'new, Wasm' : 'new, JS'}\n\n${agent}\n\n${results.join('\n')}`);
+console.log(`\n### ${oldVersion} → ${wasm ? 'new, Wasm' : 'new, JS'}\n\n${agent}\n\n${results.join('\n')}`);
 clearInterval(watch);
 await sleep(300);
-if (chrome) {
-  const exited = new Promise(r => chrome.on('exit', r));
-  chrome.kill(); await exited;
+if (running) {
+  const exited = new Promise(r => running.on('exit', r));
+  running.kill(); await exited;
   await rm(profile, {recursive: true, force: true, maxRetries: 5}).catch(() => {});
 }
 if (browser === 'android') execFileSync(adb, ['reverse', '--remove', `tcp:${port}`]);

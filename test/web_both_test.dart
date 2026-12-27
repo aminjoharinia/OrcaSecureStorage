@@ -101,6 +101,26 @@ void main() {
         expect(box.read('other'), 1);
       });
 
+      test('save() stores a value changed in place right after it was written', () async {
+        var box = await open(encryptionKey: key);
+        final one = [1], all = [1], twice = [1];
+        box.write('one', one);
+        box.writeAll({'all': all, 'twice': twice});
+        one.add(2);
+        all.add(2);
+        twice.add(2);
+        final saving = box.save();
+        // The last write counts, not what an earlier save() found.
+        box.write('twice', [3]);
+        await saving;
+        await box.flush();
+        await box.close();
+        box = await open(encryptionKey: key);
+        expect(box.read('one'), [1, 2]);
+        expect(box.read('all'), [1, 2]);
+        expect(box.read('twice'), [3]);
+      });
+
       test('save() with a value JSON cannot hold: the rest is saved, flush throws', () async {
         var box = await open(password: 'pw');
         final map = <String, dynamic>{'n': 1};

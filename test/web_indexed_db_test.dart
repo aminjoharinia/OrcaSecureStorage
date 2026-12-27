@@ -1,8 +1,10 @@
 @TestOn('browser')
 library;
 
+import 'dart:convert';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -313,12 +315,13 @@ void main() {
       }
       await settle();
       expect(a.snapshots + b.snapshots, greaterThan(2));
+      // A fold that ends meanwhile would change the number of records.
+      await Future.wait([a.folded, b.folded]);
+      final before = (await open()).logRecords;
       map['n'] = 2;
-      final before = a.logRecords;
       a.markAllDirty();
       await a.flush();
-      expect(a.logRecords - before, 1);
-      expect(a.storedBytes, greaterThan(0));
+      expect((await open()).logRecords - before, 1);
       await settle();
       expect(values(b)['map'], {'n': 2});
       expect(values(b).length, 81);
@@ -394,6 +397,73 @@ void main() {
       b.clear(); // so that closing has nothing to save
     });
   });
+
+  // Every key is written by one tab only, so what must be stored in the end is
+  // known, whatever the order of the saves. After erases only that all tabs
+  // and the stored data are the same.
+  for (final erases in [false, true]) {
+    test('three tabs, random changes${erases ? ' and erases' : ''}', () async {
+      for (var seed = 0; seed < 12; seed++) {
+        name = 'random$erases$seed';
+        await IndexedDbStorage.deleteContainer(name);
+        final random = Random(seed);
+        String noise(int bytes) =>
+            base64.encode(List.generate(bytes, (_) => random.nextInt(256)));
+        final tabs = [await open(), await open(), await open()];
+        final expected = <String, dynamic>{};
+        final saves = <Future<void>>[];
+        for (var i = 1; i <= 60; i++) {
+          final t = random.nextInt(tabs.length);
+          final box = tabs[t];
+          final key = 'tab$t-${random.nextInt(5)}';
+          switch (random.nextInt(erases ? 11 : 10)) {
+            case 0 || 1 || 2 || 3:
+              // Now and then large enough for a new snapshot.
+              final text = noise(random.nextInt(4) == 0 ? 70000 : random.nextInt(300));
+              box.write(key, [i, text]);
+              expected[key] = [i, text];
+            case 4:
+              box.remove(key);
+              expected.remove(key);
+            case 5 || 6:
+              if (values(box)[key] case final List<dynamic> value) {
+                value[0] = -i;
+                expected[key] = [-i, value[1]];
+                box.markAllDirty();
+              }
+              saves.add(box.flush());
+            case 7:
+              saves.add(box.flush());
+            case 8:
+              await box.flush();
+            case 9 when random.nextInt(3) == 0:
+              await shut(box);
+              tabs[t] = await open();
+            case 9:
+              await Future<void>.delayed(Duration(milliseconds: random.nextInt(8)));
+            case 10:
+              box.clear();
+              saves.add(box.flush());
+          }
+        }
+        await Future.wait(saves);
+        for (final box in tabs) {
+          await box.flush();
+        }
+        await settle();
+        final stored = values(await open());
+        if (!erases) expect(stored, expected, reason: 'stored, seed $seed');
+        for (final box in tabs) {
+          expect(values(box), stored, reason: 'tab ${tabs.indexOf(box)}, seed $seed');
+        }
+        for (final box in opened) {
+          await box.close();
+        }
+        opened.clear();
+        await IndexedDbStorage.deleteContainer(name);
+      }
+    }, timeout: const Timeout(Duration(minutes: 2)));
+  }
 
   group('unreadable data', () {
     test('is set aside once, up to five copies, the first one kept', () async {
