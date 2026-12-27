@@ -39,6 +39,9 @@ try {
   await OrcaSecureStorage.init(password: legacyPassword, encryptionKey: key);
 }
 ```
+With a wrong password, `init` throws a `LegacyFileRejectedException` and also
+writes nothing; call it again with the right one. An app that catches this
+must not go on as if the container were empty.
 
 
 ## Files from other packages
@@ -48,7 +51,8 @@ or GetStorage (`<container>.gs` / `<container>.bak`) are read once, written as
 default `GetSecureStorage.gs`. get_secure_storage 1.x cannot read `.oss` files.
 
 With a password, a file that is not encrypted (for example one written by
-GetStorage or without a password) is not loaded. To load such a file once and
+GetStorage or without a password) is not loaded: `init` throws a
+`LegacyFileRejectedException` and writes nothing. To load such a file once and
 encrypt it, pass `migrateUnencrypted: true`:
 ```dart
 await OrcaSecureStorage.init(password: 'strongpassword', migrateUnencrypted: true);

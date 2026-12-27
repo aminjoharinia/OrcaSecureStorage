@@ -448,6 +448,11 @@ class StorageImpl {
       throw StateError('The container "$fileName" is encrypted. Pass its '
           'encryptionKey or password to init.');
     } catch (e) {
+      // A 1.x value refused with these arguments (wrong password, or not
+      // encrypted): write nothing, so a later open can still convert it.
+      if (e is StorageRejectedException && !isCurrent) {
+        throw LegacyFileRejectedException(fileName, legacyKey, e.message);
+      }
       // Keep the unreadable value instead of destroying it, then start empty.
       logError('Can not read box $fileName ($e)');
       if (legacyKey == fileName) {
