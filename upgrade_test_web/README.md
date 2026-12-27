@@ -18,7 +18,8 @@ node tool/upgrade.mjs build/old build/new chrome
 
 `chrome` and `firefox` run without a window, with a fresh profile. `safari`
 opens tabs in Safari; keep it in front. `android` uses Chrome on the device or
-emulator that `adb` is connected to.
+emulator that `adb` is connected to; keep the device unlocked with Chrome in
+front, or Android pauses the page. It takes about four minutes on a phone.
 
 ## The package's web tests in Firefox
 
@@ -67,13 +68,15 @@ after the data was stored in IndexedDB.
 | Safari 27.3, Mac | 2.7.1 → new, JS | 12 of 12 | 51 (14) | 27 / 13 |
 | Safari 27.3, Mac | 2.7.1 → new, Wasm (probably ran as JS, see below) | 12 of 12 | 55 (15) | 27 / 13 |
 | Chrome 145, Android emulator | 2.7.1 → new, JS | 12 of 12 | 182 (56) | 32 / 8 |
+| Chrome 159, Galaxy S22 Ultra (Android 16) | 2.7.1 → new, JS | 12 of 12 | 195 (55) | 18 / 22 |
+| Chrome 159, Galaxy S22 Ultra (Android 16) | 2.8.0 → new, JS | 12 of 12 | 164 (33) | 24 / 16 |
+| Chrome 159, Galaxy S22 Ultra (Android 16) | 2.8.0 → new, Wasm | 12 of 12 | 185 (35) | 15 / 25 |
 
 With the commit before the migration as the new version, 11 of the 13 fail.
 
 The package's web tests pass in Firefox 162 too (JS).
 
-Not tested: iPhone, a real phone, and Safari and Android since the fixes of
-2026-12-27. Flutter runs the JS of a Wasm build in Safari unless told otherwise,
+Not tested: iPhone, and Safari since the fixes of 2026-12-27. Flutter runs the JS of a Wasm build in Safari unless told otherwise,
 which this test did not do or check at the time. The runs in Safari with Wasm and on
-Android were made before one check was corrected: for the container named "key"
+the Android emulator were made before one check was corrected: for the container named "key"
 the old value was not compared. It was for the other four.
