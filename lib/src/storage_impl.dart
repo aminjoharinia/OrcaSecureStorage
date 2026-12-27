@@ -36,6 +36,14 @@ class OrcaSecureStorage {
     return key;
   }
 
+  /// Returns the open [container], or starts opening it: await [initStorage]
+  /// before using it. [init] does both, for containers without a [path].
+  ///
+  /// With a [path], while the container is closing, this returns a new
+  /// instance that opens once [close] is done. If closing fails, its
+  /// [initStorage] throws that error and the old instance stays open. Without
+  /// a [path] (or without the key of an encrypted container) it returns the
+  /// instance being closed.
   factory OrcaSecureStorage(
       {String container = defaultContainer,
       String? password,
@@ -49,7 +57,17 @@ class OrcaSecureStorage {
       throw ArgumentError.value(
           encryptionKey.length, 'encryptionKey', 'must be 32 bytes (AES-256)');
     }
-    if (_sync[container] case final open?) {
+    final current = _sync[container];
+    final reopening = current != null &&
+        current._closing != null &&
+        path != null &&
+        // Without its key this only looks up the container; opening it again
+        // would go on unencrypted.
+        !(path == current._path &&
+            current._encrypted &&
+            password == null &&
+            encryptionKey == null);
+    if (current case final open? when !reopening) {
       // `OrcaSecureStorage()` without arguments returns the open container;
       // different arguments would be silently ignored, so they throw.
       final conflict = [
@@ -79,7 +97,8 @@ class OrcaSecureStorage {
           'them it would be stored unencrypted.');
     }
     final instance = OrcaSecureStorage._internal(container, path, initialData,
-        password, migrateUnencrypted, encryptionKey, durability ?? Durability.fsync);
+        password, migrateUnencrypted, encryptionKey, durability ?? Durability.fsync,
+        reopening ? current : null);
     instance._concrete.keepWrittenObjects = keepWrittenObjects ?? true;
     _sync[container] = instance;
     return instance;
@@ -99,7 +118,8 @@ class OrcaSecureStorage {
       String? password,
       bool migrateUnencrypted = false,
       List<int>? encryptionKey,
-      Durability durability = Durability.fsync])
+      Durability durability = Durability.fsync,
+      OrcaSecureStorage? closing])
       : _password = password,
         _durability = durability,
         _key = encryptionKey == null ? null : List<int>.of(encryptionKey),
@@ -108,13 +128,25 @@ class OrcaSecureStorage {
     _concrete = StorageImpl(key, path);
     _initialData = initialData;
 
+    final closed = closing?._closing;
+    // Its error is reported by initStorage, which starts waiting later.
+    closed?.ignore();
     initStorage = Future<bool>(() async {
+      if (closed != null) {
+        try {
+          await closed;
+        } catch (_) {
+          // The old instance is still open and has unsaved changes.
+          _sync[key] = closing!;
+          rethrow;
+        }
+      }
       // The 1.x key is derived from the password by the codec, in the
       // background isolate, and only when a 1.x file is actually read.
       try {
         await _init(StorageCodecConfig(
           password: password,
-          keyBytes: encryptionKey == null ? null : List<int>.of(encryptionKey),
+          keyBytes: _key,
           migrateUnencrypted: migrateUnencrypted,
           nonceField: kNonce,
           macField: kMac,
@@ -143,6 +175,8 @@ class OrcaSecureStorage {
   final String? _path;
   final bool _migrateUnencrypted;
   final Durability _durability;
+
+  bool get _encrypted => _password != null || _key != null;
 
   /// No longer used; await [flush] to wait for saves.
   @Deprecated('Not used by OrcaSecureStorage any more.')
@@ -178,6 +212,9 @@ class OrcaSecureStorage {
   /// the object you wrote, which takes several times less memory. Then
   /// `read` returns a new object, and a change made in place to the object
   /// you wrote is not saved by [save]: write the value again instead.
+  ///
+  /// While the container is closing, this waits for [close] and then opens it
+  /// again.
   static Future<bool> init(
       {String container = defaultContainer,
       String? password,
@@ -186,6 +223,19 @@ class OrcaSecureStorage {
       Durability? durability,
       bool? keepWrittenObjects}) {
     ensureBinding();
+    if (_sync[container]?._closing case final closing?) {
+      // Copied now: the caller may clear its key once this returns.
+      final key = encryptionKey == null ? null : List<int>.of(encryptionKey);
+      Future<bool> open(Object? _) => init(
+          container: container,
+          password: password,
+          encryptionKey: key,
+          migrateUnencrypted: migrateUnencrypted,
+          durability: durability,
+          keepWrittenObjects: keepWrittenObjects);
+      // If closing fails, the container is still open and is used as it is.
+      return closing.then(open, onError: open);
+    }
     // An explicit init decides anew whether the container is encrypted.
     _closedEncrypted.remove((container, null));
     return OrcaSecureStorage(
@@ -249,7 +299,7 @@ class OrcaSecureStorage {
     _closed = true;
     final name = _concrete.fileName;
     if (identical(_sync[name], this)) _sync.remove(name);
-    if (_password != null || _key != null) {
+    if (_encrypted) {
       _closedEncrypted.add((name, _path));
     } else {
       _closedEncrypted.remove((name, _path));
@@ -338,8 +388,8 @@ class OrcaSecureStorage {
   final Map<Function, Function> _keyListeners = <Function, Function>{};
 
   /// Calls [callback] with the new value whenever [key] is written or
-  /// removed, and with null when [erase] removes it. Returns a function that
-  /// removes the listener.
+  /// removed, and with null when [erase] removes it. On the web, also when
+  /// another tab changed it. Returns a function that removes the listener.
   VoidCallback listenKey(String key, ValueSetter callback) {
     _checkOpen();
     listen() {
@@ -417,7 +467,8 @@ class OrcaSecureStorage {
   /// instead of after the usual short delay). Saves anything not saved yet,
   /// including changes whose save failed earlier. Throws if saving fails;
   /// the changes stay in memory and are tried again with the next write or
-  /// [flush].
+  /// [flush]. A value changed in place to something JSON cannot hold makes it
+  /// throw too, until it is corrected or removed; the other keys are saved.
   Future<void> flush() {
     _checkOpened();
     return _flushNow();

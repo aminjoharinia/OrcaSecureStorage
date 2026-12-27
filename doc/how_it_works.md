@@ -125,6 +125,13 @@ changes you cannot afford to lose.
 
 Browsers allow about 5 MB of `localStorage` per site (shared by every
 container and anything else the site stores there), and the container is
-stored as base64, a third larger than its encrypted size. The web build does
-not compress, so a container of more than about 3 MB of JSON can fail to
-save with a `QuotaExceededError` (`flush()` throws it).
+stored as base64, a third larger than its encrypted size. Containers of
+64 KB of JSON or more are compressed first with the browser's gzip (Chrome
+80, Firefox 113, Safari 16.4 or later), so how much fits depends on the data.
+When it is full, a save fails with a `QuotaExceededError` (`flush()` throws
+it).
+
+Tabs share their changes. A save first merges in what other tabs stored: for
+a key changed in both, the last save wins. Tabs take turns with the Web Locks
+API, which needs a secure page (HTTPS or localhost), and every tab must run a
+version that does this (2.8.0 or later).

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -114,6 +115,45 @@ class RawJson {
   final String json;
 }
 
+/// The container's values. One still held as [RawJson] is decoded the first
+/// time it is looked up, and the result kept, so code given this map (a
+/// `listenable` builder, `getValues`) never sees a [RawJson].
+class StoredValues extends MapBase<String, dynamic> {
+  StoredValues([Map<String, dynamic>? values]) : _values = values ?? {};
+  final Map<String, dynamic> _values;
+
+  /// The value as it is held: maybe a [RawJson].
+  dynamic held(String key) => _values[key];
+
+  @override
+  dynamic operator [](Object? key) {
+    final value = _values[key];
+    if (value is! RawJson) return value;
+    return _values[key as String] = json.decode(value.json);
+  }
+
+  @override
+  void operator []=(String key, dynamic value) => _values[key] = value;
+
+  @override
+  Iterable<String> get keys => _values.keys;
+
+  @override
+  int get length => _values.length;
+
+  @override
+  bool containsKey(Object? key) => _values.containsKey(key);
+
+  @override
+  dynamic remove(Object? key) {
+    final value = _values.remove(key);
+    return value is RawJson ? json.decode(value.json) : value;
+  }
+
+  @override
+  void clear() => _values.clear();
+}
+
 /// The stored container, each value as [RawJson]. Sent with `Isolate.exit`
 /// by a short-lived helper isolate, so the UI isolate receives it without
 /// copying it.
@@ -140,11 +180,14 @@ void _splitForUi(_DecodeJob job) {
 }
 
 class FlushRequest {
-  FlushRequest(this.id, this.reset, this.changes);
+  FlushRequest(this.id, this.reset, this.changes, {this.keep = const {}});
   final int id;
 
   /// Drop every cached key before applying [changes] (erase / full resync).
   final bool reset;
+
+  /// Keys a [reset] leaves as last saved: their value cannot be encoded now.
+  final Set<String> keep;
 
   /// Key -> encoded JSON value, or null for a removed key.
   final Map<String, String?> changes;
@@ -610,7 +653,7 @@ class _Worker {
   // ---- Writing ------------------------------------------------------------
 
   Future<void> flush(FlushRequest req) async {
-    if (req.reset) _cache.clear();
+    if (req.reset) _cache.removeWhere((key, _) => !req.keep.contains(key));
     final set = <String, String>{};
     final del = <String>[];
     req.changes.forEach((key, value) {
