@@ -8,8 +8,6 @@ A pre-release: the web keeps its data in a new place. Other platforms are the sa
 - **Web: compression in pieces.** Data is compressed in pieces of 64 KB or more. The README explains [what compression is for](README.md#what-compression-is-for).
 - **Web: tabs.** Changes are shared between tabs as in 2.8.0. A tab still running version 2 does not see the changes of this version, but what it saves is taken over. `deleteContainer`, or clearing the site's data, empties the container in other open tabs too; their own unsaved changes are kept.
 - **Web: where `localStorage` is still used**, it works as in 2.8.0, which can read what this version stores there. 2.7.1 and earlier cannot read a compressed container: they set it aside as `.rejected` and start empty.
-
-## [Unreleased]
 - **Fix: old data is no longer hidden by one failed open.** When a container had only a get_secure_storage 1.x or get_storage file, opening it with a wrong password, or without `migrateUnencrypted: true` for a file that is not encrypted, started it empty and wrote an empty container, so the old file was never converted afterwards, even with the right arguments. `init` now throws a `LegacyFileRejectedException` and writes nothing, on files and on the web; a later `init` with the right arguments converts the file. `deleteContainer` discards the old data on purpose. Files in the current format behave as before.
 
 ## [2.8.0]
