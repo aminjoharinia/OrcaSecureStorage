@@ -17,7 +17,8 @@ node tool/upgrade.mjs build/old build/new chrome
 ```
 
 `chrome` and `firefox` run without a window, with a fresh profile. `safari`
-opens tabs in Safari; keep it in front. `android` uses Chrome on the device or
+opens tabs in Safari, which can stay in the background. `ios` does so in the
+iOS simulator that is running (`SIMULATOR=<its UDID>`). `android` uses Chrome on the device or
 emulator that `adb` is connected to; keep the device unlocked with Chrome in
 front, or Android pauses the page. It takes about four minutes on a phone.
 
@@ -44,7 +45,8 @@ empty test never loads. The upgrade test turns it on (`web/index.html`).
   appear in a new tab, both can write at the same time, and it cannot bring
   erased data back.
 - Two tabs updated at the same time.
-- The page reloaded at 40 moments during the move.
+- The page reloaded at 40 moments during the move, and at 40 while the moved
+  container opens.
 - Chrome and Firefox on the Mac only: the browser killed right after a `flush`.
 
 ## Results, 2026-12-26 and 27
@@ -76,7 +78,27 @@ With the commit before the migration as the new version, 11 of the 13 fail.
 
 The package's web tests pass in Firefox 162 too (JS).
 
-Not tested: iPhone, and Safari since the fixes of 2026-12-27. Flutter runs the JS of a Wasm build in Safari unless told otherwise,
+### 2026-12-28, after the fix for interrupted opens
+
+From 2.8.0. Before it, Safari failed: a page reloaded while it opened a
+compressed container could leave that empty.
+
+| Browser | New version | Passed | Move | Interrupted |
+|---|---|---|---|---|
+| Safari 27.3, Mac | JS, twice | 13 of 13 | 52 (20) | 15 / 25 |
+| Safari 27.3, Mac | Wasm, twice | 13 of 13 | 154 (32) | 20 / 20 |
+| Safari, iPhone 17 simulator (iOS 27.3) | JS | 13 of 13 | 63 (21) | 8 / 32 |
+| Safari, iPhone 17 simulator (iOS 27.3) | Wasm | 13, in several runs | 85 (21) | 12 / 28 |
+| Chrome 159, Mac | JS | 14 of 14 | 46 (17) | 19 / 21 |
+| Firefox, Mac | JS | 14 of 14 | 66 (19) | 26 / 14 |
+| Firefox, Mac | Wasm | 14 of 14 | 119 (37) | 25 / 15 |
+
+In the simulator one run with Wasm does not get to the end: after some reloads
+Safari refuses Flutter's renderer its memory (`new WebAssembly.Memory` in
+`skwasm_heavy.js`) and the app does not start. Firefox takes about five
+minutes, as it slows down the tab that is not in front.
+
+Not tested: a real iPhone. In the runs of 2026-12-26, Flutter runs the JS of a Wasm build in Safari unless told otherwise,
 which this test did not do or check at the time. The runs in Safari with Wasm and on
 the Android emulator were made before one check was corrected: for the container named "key"
 the old value was not compared. It was for the other four.

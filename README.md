@@ -316,7 +316,8 @@ again.
   open tab drops its copy too and keeps only changes it has not saved yet.
 - The page must be secure (HTTPS or localhost) for encryption.
 - Tested in Chrome and Firefox (JS and Wasm) and in Safari on a Mac, and in
-  Chrome on an Android phone (JS and Wasm); not yet on an iPhone.
+  Chrome on an Android phone (JS and Wasm). In Safari on an iPhone only in the
+  iOS simulator.
 - Browsers can delete a site's data, for example when the user clears it, or
   Safari after seven days without a visit. Do not keep the only copy there.
 

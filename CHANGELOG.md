@@ -1,3 +1,6 @@
+## [Unreleased]
+- **Fix (web): a page closed or reloaded while a container opens no longer empties it.** Safari then stops decompressing with a `NotReadableError`. That was taken for damaged data: the container (64 KB of JSON or more, so compressed) was copied to `<container>.rejected` in `localStorage` and replaced by an empty one, also while it was moved to IndexedDB. 2.8.0 and 3.0.0-dev.1 have this bug. Now only a wrong key, tampering or damage counts as unreadable; after any other error `init` throws and leaves the data as it is, and a save that cannot read what another tab stored throws instead of replacing it. A container emptied this way can be restored: the copy under `<container>.rejected` is the complete original.
+
 ## [3.0.0-dev.1]
 A pre-release: the web keeps its data in a new place. Other platforms are the same as 2.8.0, plus the fix below. No code changes are needed.
 

@@ -334,6 +334,7 @@ class IndexedDbStorage implements WebBackend {
       throw StateError('The container "$name" is encrypted. Pass its '
           'encryptionKey or password to init.');
     } catch (e) {
+      if (!isUnreadable(e)) rethrow;
       // Keep the unreadable data instead of destroying it, then start empty.
       logError('Can not read box $name ($e)');
       await _setAside(stored);
@@ -992,7 +993,7 @@ class IndexedDbStorage implements WebBackend {
     return texts..addAll(changes.texts);
   }
 
-  StateError _unreadable() => StateError('The stored data of "$name" can not be read. '
+  _UnreadableError _unreadable() => _UnreadableError('The stored data of "$name" can not be read. '
       'It was damaged, or another tab stored it with a different key.');
 
   // ---- Data of version 2 in localStorage ---------------------------------
@@ -1065,6 +1066,7 @@ class IndexedDbStorage implements WebBackend {
       try {
         theirs = await LocalStorage.decodeOld(stored, _oldCodec);
       } catch (e) {
+        if (!isUnreadable(e)) rethrow; // the next open tries again
         if (seen && expired) return _removeOld(stored, note);
         if (seen) return;
         logError('Can not read what an older version stored in $name ($e)');
@@ -1165,6 +1167,7 @@ class IndexedDbStorage implements WebBackend {
     try {
       return await _allTexts(_baseOf(note!), 0);
     } catch (e) {
+      if (!isUnreadable(e)) rethrow;
       // Without it, only keys that are missing here are taken over.
       logError('Can not read the copy of the old data of $name ($e)');
       return const {};
@@ -1186,6 +1189,7 @@ class IndexedDbStorage implements WebBackend {
           await _encodeSnapshot(_baseOf(note), head.log, 0, const {}, convert: true);
       return base.pieces;
     } catch (e) {
+      if (!isUnreadable(e)) rethrow;
       logError('Can not convert the copy of the old data of $name ($e)');
       return null;
     }
@@ -1450,6 +1454,12 @@ class _Base {
         from: from,
         records: [...records].toJS,
       );
+}
+
+/// A [StateError] that [isUnreadable] recognizes: the stored parts do not fit
+/// together.
+class _UnreadableError extends StateError implements StorageRejectedException {
+  _UnreadableError(super.message);
 }
 
 class _Manifest {

@@ -168,6 +168,7 @@ class LocalStorage implements WebBackend {
             'encryptionKey or password to init.');
       } catch (e) {
         _throwIfRefused(container, container, text, e);
+        if (!isUnreadable(e)) rethrow;
         logError('Can not read box $container ($e)');
         return OldData(text, const {}, unreadable: true);
       }
@@ -188,6 +189,7 @@ class LocalStorage implements WebBackend {
                 'encryptionKey or password to init.');
           }
           _throwIfRefused(container, legacyKey, legacyText, e);
+          if (!isUnreadable(e)) rethrow;
         }
         logError('Could not convert $legacyKey, left untouched ($e)');
         if (text == null) return null;
@@ -321,6 +323,8 @@ class LocalStorage implements WebBackend {
       base = last == null ? const {} : await _textsOf(last);
       theirs = stored == null ? const {} : await _textsOf(stored);
     } catch (e) {
+      // The save must not replace what may be readable the next time.
+      if (saving && !isUnreadable(e)) rethrow;
       logError('Can not read what another tab stored in $fileName ($e)');
       // About to be replaced: keep it, as opening the container would.
       if (saving && stored != null) {
@@ -520,6 +524,7 @@ class LocalStorage implements WebBackend {
           'encryptionKey or password to init.');
     } catch (e) {
       _throwIfRefused(fileName, legacyKey, dataValue, e);
+      if (!isUnreadable(e)) rethrow;
       // Keep the unreadable value instead of destroying it, then start empty.
       logError('Can not read box $fileName ($e)');
       if (legacyKey == fileName) {
