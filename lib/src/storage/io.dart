@@ -115,7 +115,10 @@ class StorageImpl {
   }
 
   Future<void> _send(
-      bool reset, Map<String, String?> changes, Set<String> keep) async {
+    bool reset,
+    Map<String, String?> changes,
+    Set<String> keep,
+  ) async {
     final id = _nextId++;
     final done = Completer<void>();
     _pending[id] = done;
@@ -138,10 +141,10 @@ class StorageImpl {
 
   /// The value as it is held, without decoding it: maybe a [RawJson].
   dynamic _held(String key) => switch (subject.value!) {
-        final StoredValues data => data.held(key),
-        // Replaced through `listenable.value = ...`.
-        final data => data[key],
-      };
+    final StoredValues data => data.held(key),
+    // Replaced through `listenable.value = ...`.
+    final data => data[key],
+  };
 
   /// Decodes every value not read yet, before the whole map is handed out.
   void decodeAll() {
@@ -165,8 +168,11 @@ class StorageImpl {
   /// Saves are not delayed here; see the web version.
   void saveNow() {}
 
-  Future<void> init(Map<String, dynamic>? initialData, StorageCodecConfig config,
-      Durability durability) async {
+  Future<void> init(
+    Map<String, dynamic>? initialData,
+    StorageCodecConfig config,
+    Durability durability,
+  ) async {
     // A copy: the caller's map may be const, and must not change with ours.
     subject.value = StoredValues({...?initialData});
     final dir = await _dir();
@@ -184,8 +190,14 @@ class StorageImpl {
     }
   }
 
-  Future<void> _start(String dir, File main, File backup, File log,
-      StorageCodecConfig config, Durability durability) async {
+  Future<void> _start(
+    String dir,
+    File main,
+    File backup,
+    File log,
+    StorageCodecConfig config,
+    Durability durability,
+  ) async {
     final ready = Completer<WorkerReady>();
     final loaded = Completer<Map<String, dynamic>>();
     // Awaited only when there is data; a worker failure must not surface
@@ -216,7 +228,9 @@ class StorageImpl {
         _pending.clear();
       } else if (msg is List) {
         // Uncaught worker error: [error, stack].
-        final error = Exception('OrcaSecureStorage worker failed: ${msg.first}');
+        final error = Exception(
+          'OrcaSecureStorage worker failed: ${msg.first}',
+        );
         if (!ready.isCompleted) ready.completeError(error);
         if (!loaded.isCompleted) loaded.completeError(error);
         for (final done in _pending.values) {
@@ -233,10 +247,16 @@ class StorageImpl {
 
     await Isolate.spawn(
       storageWorkerMain,
-      WorkerInit(_replies!.sendPort, main.path, backup.path, log.path,
-          [for (final f in _legacyFiles(dir)) f.path], config,
-          fsyncLog: durability == Durability.fsync,
-          parent: Isolate.current.controlPort),
+      WorkerInit(
+        _replies!.sendPort,
+        main.path,
+        backup.path,
+        log.path,
+        [for (final f in _legacyFiles(dir)) f.path],
+        config,
+        fsyncLog: durability == Durability.fsync,
+        parent: Isolate.current.controlPort,
+      ),
       onError: _replies!.sendPort,
       onExit: _replies!.sendPort,
       debugName: 'OrcaSecureStorage:$fileName',
@@ -329,7 +349,8 @@ class StorageImpl {
   Future<void> _acquire(String dir) async {
     final lockPath = _file(dir, '.osslock').path;
     final realDir = Directory(dir).resolveSymbolicLinksSync();
-    final name = 'OrcaSecureStorage:'
+    final name =
+        'OrcaSecureStorage:'
         '${Platform.isWindows ? '$realDir/$fileName'.toLowerCase() : '$realDir/${_nameOnDisk(dir)}'}';
     if (!await _claim(name)) {
       throw ContainerInUseException(fileName, lockPath);
@@ -417,7 +438,9 @@ class StorageImpl {
     final timeout = Timer(const Duration(seconds: 1), () {
       if (!answered.isCompleted) answered.complete(false);
     });
-    Isolate(controlPort).ping(reply.sendPort, response: true, priority: Isolate.immediate);
+    Isolate(
+      controlPort,
+    ).ping(reply.sendPort, response: true, priority: Isolate.immediate);
     final alive = await answered.future;
     timeout.cancel();
     reply.close();
@@ -456,23 +479,34 @@ class StorageImpl {
   void writeAll(Map<String, dynamic> values) {
     // Encode everything first: a value that cannot be encoded throws
     // before anything is stored.
-    final encoded = {for (final e in values.entries) e.key: json.encode(e.value)};
+    final encoded = {
+      for (final e in values.entries) e.key: json.encode(e.value),
+    };
     // Store everything before notifying: a listener that throws must not
     // leave part of the batch out.
-    values.forEach((key, value) => _store(key, value, encoded[key]!, asText: true));
+    values.forEach(
+      (key, value) => _store(key, value, encoded[key]!, asText: true),
+    );
     values.forEach((key, value) {
       // Skip a key that a listener has changed since; it was notified then.
-      if (identical(_encoded[key], encoded[key])) subject.changeValue(key, value);
+      if (identical(_encoded[key], encoded[key])) {
+        subject.changeValue(key, value);
+      }
     });
   }
 
-  void _store(String key, dynamic value, String encoded, {required bool asText}) {
+  void _store(
+    String key,
+    dynamic value,
+    String encoded, {
+    required bool asText,
+  }) {
     final data = subject.value!;
     data[key] = !asText
         ? value
         : data is StoredValues
-            ? RawJson(encoded)
-            : json.decode(encoded); // replaced through `listenable.value = ...`
+        ? RawJson(encoded)
+        : json.decode(encoded); // replaced through `listenable.value = ...`
     _dirty.add(key);
     _encoded[key] = encoded;
   }
@@ -480,28 +514,34 @@ class StorageImpl {
   // Current files: <container>.oss, .ossbak and .osslog. Files written by
   // 1.x (and get_storage) are <container>.gs and <container>.bak; they are
   // converted once and then left alone.
-  List<File> _currentFiles(String dir) =>
-      [_file(dir, '.oss'), _file(dir, '.ossbak'), _file(dir, '.osslog')];
+  List<File> _currentFiles(String dir) => [
+    _file(dir, '.oss'),
+    _file(dir, '.ossbak'),
+    _file(dir, '.osslog'),
+  ];
 
   /// Copies kept aside after a failed open (see [rejectedPaths]).
   List<File> _rejectedFiles(String dir) => [
-        for (final ext in ['.oss', '.ossbak', '.osslog'])
-          for (final path in rejectedPaths(_file(dir, ext).path)) File(path),
-      ];
+    for (final ext in ['.oss', '.ossbak', '.osslog'])
+      for (final path in rejectedPaths(_file(dir, ext).path)) File(path),
+  ];
 
   /// Legacy main/backup pairs, in the order they are tried.
   List<File> _legacyFiles(String dir) => [
-        _file(dir, '.gs'),
-        _file(dir, '.bak'),
-        if (fileName == OrcaSecureStorage.defaultContainer) ...[
-          _file(dir, '.gs', OrcaSecureStorage.legacyDefaultContainer),
-          _file(dir, '.bak', OrcaSecureStorage.legacyDefaultContainer),
-        ],
-      ];
+    _file(dir, '.gs'),
+    _file(dir, '.bak'),
+    if (fileName == OrcaSecureStorage.defaultContainer) ...[
+      _file(dir, '.gs', OrcaSecureStorage.legacyDefaultContainer),
+      _file(dir, '.bak', OrcaSecureStorage.legacyDefaultContainer),
+    ],
+  ];
 
   Future<bool> _hasFile() async {
     final dir = await _dir();
-    return [..._currentFiles(dir), ..._legacyFiles(dir)].any((f) => f.existsSync());
+    return [
+      ..._currentFiles(dir),
+      ..._legacyFiles(dir),
+    ].any((f) => f.existsSync());
   }
 
   /// Deletes the container's current, legacy and rejected files, so a

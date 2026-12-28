@@ -13,6 +13,8 @@ import 'package:orca_secure_storage/src/storage/html.dart';
 import 'package:orca_secure_storage/src/storage/indexed_db.dart';
 import 'package:web/web.dart' as web;
 
+import 'utils/broken_gunzip.dart';
+
 // The move of version 2 containers from localStorage to IndexedDB.
 // flutter test --platform chrome test/web_migration_test.dart
 void main() {
@@ -309,6 +311,33 @@ void main() {
       expect(ls.getItem('$name.idb'), isNull);
       expect(await reopened(), {...data, 'meanwhile': 1});
     });
+  });
+
+  // Safari, when the page is closed or reloaded during the move.
+  for (final config in [withKey, const StorageCodecConfig()]) {
+    test('${config.encrypted ? 'encrypted' : 'plain'} data that cannot be read now: '
+        'init throws, the next open has everything', () async {
+      final data = {for (var i = 0; i < 5000; i++) 'key$i': 'value number $i'};
+      await version2((box) => box.writeAll(data), config);
+      final old = ls.getItem(name)!;
+      expect(base64.decode(old.substring(4))[4] & 1, 1, reason: 'compressed');
+      await whileGunzipFails(() => expectLater(open(config), throwsA(anything)));
+      expect(ls.getItem(name), old);
+      expect(ls.getItem('$name.rejected'), isNull);
+      expect(await reopened(config), data);
+    });
+  }
+
+  test('what version 2 stored cannot be read now: not deleted, taken over later', () async {
+    ls.setItem(name, await encoded({'small': 1}));
+    await reopened();
+    final data = {for (var i = 0; i < 5000; i++) 'key$i': 'value number $i'};
+    await version2((box) => box.writeAll(data));
+    await whileGunzipFails(reopened);
+    IndexedDbStorage.now = () => DateTime.now().add(const Duration(days: 31));
+    await whileGunzipFails(reopened);
+    expect(ls.getItem(name), isNotNull);
+    expect(await reopened(), {'small': 1, ...data});
   });
 
   test('stored again after another tab deleted it: not opened empty without IndexedDB', () async {

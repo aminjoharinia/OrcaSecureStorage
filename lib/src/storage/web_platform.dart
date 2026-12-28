@@ -30,7 +30,8 @@ class TabLock {
     if (!available) return;
     String? latest;
     try {
-      final held = (await web.window.navigator.locks.query().toDart).held.toDart;
+      final held =
+          (await web.window.navigator.locks.query().toDart).held.toDart;
       for (final lock in held) {
         if (!lock.name.startsWith(_prefix)) continue;
         final parts = lock.name.substring(_prefix.length).split('#');
@@ -71,11 +72,17 @@ class TabLock {
     }
 
     web.window.navigator.locks
-        .request('$_prefix${++_sequence}#$revision', ((JSAny? _) => hold().toJS).toJS)
+        .request(
+          '$_prefix${++_sequence}#$revision',
+          ((JSAny? _) => hold().toJS).toJS,
+        )
         .toDart
-        .then((_) {}, onError: (Object _) {
-      if (!granted.isCompleted) granted.complete();
-    });
+        .then(
+          (_) {},
+          onError: (Object _) {
+            if (!granted.isCompleted) granted.complete();
+          },
+        );
     await granted.future;
     release();
     _published = revision;
@@ -106,7 +113,9 @@ class TabLock {
     }
 
     try {
-      await web.window.navigator.locks.request(name, ((JSAny? _) => run().toJS).toJS).toDart;
+      await web.window.navigator.locks
+          .request(name, ((JSAny? _) => run().toJS).toJS)
+          .toDart;
     } catch (_) {
       // Locks refused here (a sandboxed frame, for example).
       if (!started) return job();
@@ -118,22 +127,45 @@ class TabLock {
 
 /// Whether the browser has gzip built in (Chrome 80, Firefox 113, Safari 16.4).
 final bool hasGzip =
-    globalContext.has('CompressionStream') && globalContext.has('DecompressionStream');
+    globalContext.has('CompressionStream') &&
+    globalContext.has('DecompressionStream');
 
 Future<Uint8List> gzipBytes(Uint8List bytes) {
   final gzip = web.CompressionStream('gzip');
   return _pipe(bytes, gzip.readable, gzip.writable);
 }
 
-Future<Uint8List> gunzipBytes(Uint8List bytes) {
+/// Throws a [FormatException] if [bytes] are damaged. Any other error comes from
+/// the browser and says nothing about them.
+Future<Uint8List> gunzipBytes(Uint8List bytes) async {
   final gunzip = web.DecompressionStream('gzip');
-  return _pipe(bytes, gunzip.readable, gunzip.writable);
+  try {
+    return await _pipe(bytes, gunzip.readable, gunzip.writable);
+  } catch (e) {
+    // What the Compression Streams standard prescribes for invalid data.
+    if ((e as JSAny?).instanceOfString('TypeError')) {
+      throw FormatException('invalid gzip data ($e)');
+    }
+    rethrow;
+  }
 }
 
+/// Not through a Blob: Safari reads those as files, which fails when the page
+/// is being closed. Nor a Response, which can replace the stream's error.
 Future<Uint8List> _pipe(
-    Uint8List bytes, web.ReadableStream readable, web.WritableStream writable) async {
-  final out = web.Blob([bytes.toJS].toJS)
-      .stream()
-      .pipeThrough(web.ReadableWritablePair(readable: readable, writable: writable));
-  return (await web.Response(out).arrayBuffer().toDart).toDart.asUint8List();
+  Uint8List bytes,
+  web.ReadableStream readable,
+  web.WritableStream writable,
+) async {
+  final writer = writable.getWriter();
+  // Their errors also arrive at the reader.
+  writer.write(bytes.toJS).toDart.ignore();
+  writer.close().toDart.ignore();
+  final reader = readable.getReader() as web.ReadableStreamDefaultReader;
+  final out = BytesBuilder(copy: false);
+  while (true) {
+    final part = await reader.read().toDart;
+    if (part.done) return out.takeBytes();
+    out.add((part.value as JSUint8Array).toDart);
+  }
 }

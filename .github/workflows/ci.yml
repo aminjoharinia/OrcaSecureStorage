@@ -23,6 +23,8 @@ jobs:
       - run: flutter pub get
       # benchmark/, benchmarkapp/ and example/ are separate packages.
       - run: flutter analyze lib test
+      # pub.dev takes 10 points off for files that are not formatted.
+      - run: dart format --output=none --set-exit-if-changed lib
 
   test-vm:
     name: test (${{ matrix.os }}, Flutter ${{ matrix.flutter }})

@@ -1,8 +1,9 @@
-// Usage: node tool/upgrade.mjs <old build> <new build> <chrome|firefox|safari|android>
+// Usage: node tool/upgrade.mjs <old build> <new build> <chrome|firefox|safari|ios|android>
 // Serves the old build, then the new one, from the same address, as an update
 // of a web app does, and checks what happens to the data.
 //   chrome, firefox  headless, with a fresh profile
-//   safari   in tabs of the running app; keep it in front
+//   safari   in tabs of the running app, which can stay in the background
+//   ios      in Safari of the iOS simulator that is running (SIMULATOR=<its UDID>)
 //   android  in Chrome of the device or emulator that adb is connected to
 import {spawn, execFileSync} from 'node:child_process';
 import {createServer} from 'node:http';
@@ -94,7 +95,8 @@ async function startChrome() {
 async function openTab(id) {
   const tab = new Tab(id), hello = tab.hello(), url = `${site}?tab=${id}`;
   if (browser === 'firefox') await openInFirefox(url);
-  else if (browser === 'safari') spawn('open', ['-a', 'Safari', url]);
+  else if (browser === 'safari') spawn('open', ['-g', '-a', 'Safari', url]);
+  else if (browser === 'ios') execFileSync('xcrun', ['simctl', 'openurl', process.env.SIMULATOR ?? 'booted', url]);
   else if (browser === 'android') {
     execFileSync(adb, ['shell', `am start -a android.intent.action.VIEW -n com.android.chrome/com.google.android.apps.chrome.Main --ez create_new_tab true -d '${url}'`]);
   } else {
@@ -304,6 +306,23 @@ await scenario('the page is closed at any moment during the move', async () => {
   }
   if (already === 0 || already === n) throw new Error(`not tested: ${already} of ${n} were stored`);
   return `${n} times: ${n - already} before the data was stored, ${already} after`;
+});
+
+await scenario('the page is closed at any moment while a moved container opens', async () => {
+  const n = 40, content = records(11000);
+  await a.reload();
+  const uncut = await a.ask(`return (await timed(() => app.open('cut', 'key'))).ms`);
+  for (let i = 0; i < n; i++) {
+    await a.reload();
+    const delay = 1.6 * uncut * i / n;
+    await a.leave(`app.open('cut', 'key'); const end = performance.now() + ${delay};
+      const c = new MessageChannel();
+      c.port1.onmessage = () => performance.now() < end ? c.port2.postMessage(0) : location.reload();
+      c.port2.postMessage(0)`);
+    await open(a, 'cut', 'key');
+    equal(await dump(a, 'cut'), content, `closed after ${delay.toFixed(1)} ms`);
+  }
+  return `${n} times`;
 });
 
 if (headless) {

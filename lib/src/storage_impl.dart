@@ -44,21 +44,26 @@ class OrcaSecureStorage {
   /// [initStorage] throws that error and the old instance stays open. Without
   /// a [path] (or without the key of an encrypted container) it returns the
   /// instance being closed.
-  factory OrcaSecureStorage(
-      {String container = defaultContainer,
-      String? password,
-      List<int>? encryptionKey,
-      String? path,
-      Map<String, dynamic>? initialData,
-      bool migrateUnencrypted = false,
-      Durability? durability,
-      bool? keepWrittenObjects}) {
+  factory OrcaSecureStorage({
+    String container = defaultContainer,
+    String? password,
+    List<int>? encryptionKey,
+    String? path,
+    Map<String, dynamic>? initialData,
+    bool migrateUnencrypted = false,
+    Durability? durability,
+    bool? keepWrittenObjects,
+  }) {
     if (encryptionKey != null && encryptionKey.length != 32) {
       throw ArgumentError.value(
-          encryptionKey.length, 'encryptionKey', 'must be 32 bytes (AES-256)');
+        encryptionKey.length,
+        'encryptionKey',
+        'must be 32 bytes (AES-256)',
+      );
     }
     final current = _sync[container];
-    final reopening = current != null &&
+    final reopening =
+        current != null &&
         current._closing != null &&
         path != null &&
         // Without its key this only looks up the container; opening it again
@@ -83,22 +88,33 @@ class OrcaSecureStorage {
           'keepWrittenObjects',
       ];
       if (conflict.isNotEmpty) {
-        throw StateError('Container "$container" is already open with a '
-            'different ${conflict.join(', ')}. Use the same arguments, or '
-            'none to get the open container.');
+        throw StateError(
+          'Container "$container" is already open with a '
+          'different ${conflict.join(', ')}. Use the same arguments, or '
+          'none to get the open container.',
+        );
       }
       return open;
     }
     if (password == null &&
         encryptionKey == null &&
         _closedEncrypted.contains((container, path))) {
-      throw StateError('Container "$container" was closed. Open it again with '
-          'OrcaSecureStorage.init and its encryptionKey or password; without '
-          'them it would be stored unencrypted.');
+      throw StateError(
+        'Container "$container" was closed. Open it again with '
+        'OrcaSecureStorage.init and its encryptionKey or password; without '
+        'them it would be stored unencrypted.',
+      );
     }
-    final instance = OrcaSecureStorage._internal(container, path, initialData,
-        password, migrateUnencrypted, encryptionKey, durability ?? Durability.fsync,
-        reopening ? current : null);
+    final instance = OrcaSecureStorage._internal(
+      container,
+      path,
+      initialData,
+      password,
+      migrateUnencrypted,
+      encryptionKey,
+      durability ?? Durability.fsync,
+      reopening ? current : null,
+    );
     instance._concrete.keepWrittenObjects = keepWrittenObjects ?? true;
     _sync[container] = instance;
     return instance;
@@ -112,19 +128,20 @@ class OrcaSecureStorage {
     return true;
   }
 
-  OrcaSecureStorage._internal(String key,
-      [String? path,
-      Map<String, dynamic>? initialData,
-      String? password,
-      bool migrateUnencrypted = false,
-      List<int>? encryptionKey,
-      Durability durability = Durability.fsync,
-      OrcaSecureStorage? closing])
-      : _password = password,
-        _durability = durability,
-        _key = encryptionKey == null ? null : List<int>.of(encryptionKey),
-        _path = path,
-        _migrateUnencrypted = migrateUnencrypted {
+  OrcaSecureStorage._internal(
+    String key, [
+    String? path,
+    Map<String, dynamic>? initialData,
+    String? password,
+    bool migrateUnencrypted = false,
+    List<int>? encryptionKey,
+    Durability durability = Durability.fsync,
+    OrcaSecureStorage? closing,
+  ]) : _password = password,
+       _durability = durability,
+       _key = encryptionKey == null ? null : List<int>.of(encryptionKey),
+       _path = path,
+       _migrateUnencrypted = migrateUnencrypted {
     _concrete = StorageImpl(key, path);
     _initialData = initialData;
 
@@ -144,14 +161,16 @@ class OrcaSecureStorage {
       // The 1.x key is derived from the password by the codec, in the
       // background isolate, and only when a 1.x file is actually read.
       try {
-        await _init(StorageCodecConfig(
-          password: password,
-          keyBytes: _key,
-          migrateUnencrypted: migrateUnencrypted,
-          nonceField: kNonce,
-          macField: kMac,
-          cipherTextField: kCipherText,
-        ));
+        await _init(
+          StorageCodecConfig(
+            password: password,
+            keyBytes: _key,
+            migrateUnencrypted: migrateUnencrypted,
+            nonceField: kNonce,
+            macField: kMac,
+            cipherTextField: kCipherText,
+          ),
+        );
       } catch (_) {
         // Not opened (a 1.x file needs the password, the container is in
         // use elsewhere, ...): let a later init open it afresh.
@@ -220,37 +239,39 @@ class OrcaSecureStorage {
   ///
   /// While the container is closing, this waits for [close] and then opens it
   /// again.
-  static Future<bool> init(
-      {String container = defaultContainer,
-      String? password,
-      List<int>? encryptionKey,
-      bool migrateUnencrypted = false,
-      Durability? durability,
-      bool? keepWrittenObjects}) {
+  static Future<bool> init({
+    String container = defaultContainer,
+    String? password,
+    List<int>? encryptionKey,
+    bool migrateUnencrypted = false,
+    Durability? durability,
+    bool? keepWrittenObjects,
+  }) {
     ensureBinding();
     if (_sync[container]?._closing case final closing?) {
       // Copied now: the caller may clear its key once this returns.
       final key = encryptionKey == null ? null : List<int>.of(encryptionKey);
       Future<bool> open(Object? _) => init(
-          container: container,
-          password: password,
-          encryptionKey: key,
-          migrateUnencrypted: migrateUnencrypted,
-          durability: durability,
-          keepWrittenObjects: keepWrittenObjects);
+        container: container,
+        password: password,
+        encryptionKey: key,
+        migrateUnencrypted: migrateUnencrypted,
+        durability: durability,
+        keepWrittenObjects: keepWrittenObjects,
+      );
       // If closing fails, the container is still open and is used as it is.
       return closing.then(open, onError: open);
     }
     // An explicit init decides anew whether the container is encrypted.
     _closedEncrypted.remove((container, null));
     return OrcaSecureStorage(
-            container: container,
-            password: password,
-            encryptionKey: encryptionKey,
-            migrateUnencrypted: migrateUnencrypted,
-            durability: durability,
-            keepWrittenObjects: keepWrittenObjects)
-        .initStorage;
+      container: container,
+      password: password,
+      encryptionKey: encryptionKey,
+      migrateUnencrypted: migrateUnencrypted,
+      durability: durability,
+      keepWrittenObjects: keepWrittenObjects,
+    ).initStorage;
   }
 
   static Future<bool> hasContainer(String container, [String? path]) =>
@@ -326,8 +347,10 @@ class OrcaSecureStorage {
   void _checkOpened() {
     _checkOpen();
     if (!_opened) {
-      throw StateError('Container "${_concrete.fileName}" is not open yet. '
-          'Await OrcaSecureStorage.init (or initStorage) before writing to it.');
+      throw StateError(
+        'Container "${_concrete.fileName}" is not open yet. '
+        'Await OrcaSecureStorage.init (or initStorage) before writing to it.',
+      );
     }
   }
 
@@ -554,6 +577,7 @@ class OrcaSecureStorage {
   /// Completes when the container is open; see [init].
   late Future<bool> initStorage;
   Map<String, dynamic>? _initialData;
+
   /// No longer set: the 1.x key is derived only when a 1.x file is read.
   @Deprecated('Not set any more; storage uses AES-256-GCM.')
   AesCtr? algorithm;

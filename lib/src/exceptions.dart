@@ -21,7 +21,8 @@ class LegacyPasswordRequiredException implements Exception {
   final String file;
 
   @override
-  String toString() => 'LegacyPasswordRequiredException: container "$container" '
+  String toString() =>
+      'LegacyPasswordRequiredException: container "$container" '
       'has a get_secure_storage 1.x file ($file) that can only be read with '
       'the password. Pass `password` (with `encryptionKey` to convert it), or '
       'call deleteContainer("$container") to discard it.';
@@ -50,7 +51,8 @@ class LegacyFileRejectedException implements Exception {
   final String reason;
 
   @override
-  String toString() => 'LegacyFileRejectedException: container "$container" '
+  String toString() =>
+      'LegacyFileRejectedException: container "$container" '
       'has a file from an earlier package ($file) that was refused: $reason. '
       'Pass the right `password`, or `migrateUnencrypted: true` for a file '
       'that is not encrypted, or call deleteContainer("$container") to '
@@ -76,7 +78,8 @@ class ContainerInUseException implements Exception {
   final String path;
 
   @override
-  String toString() => 'ContainerInUseException: container "$container" is '
+  String toString() =>
+      'ContainerInUseException: container "$container" is '
       'open in another process, isolate or Flutter engine ($path). Close it '
       'there first.';
 }

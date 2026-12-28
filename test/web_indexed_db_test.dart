@@ -13,6 +13,8 @@ import 'package:orca_secure_storage/src/codec.dart';
 import 'package:orca_secure_storage/src/storage/indexed_db.dart';
 import 'package:web/web.dart' as web;
 
+import 'utils/broken_gunzip.dart';
+
 // flutter test --platform chrome test/web_indexed_db_test.dart
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -486,6 +488,15 @@ void main() {
         await direct('log', (s) => s.put(records[i], [name.toJS, (i + 1).toJS].toJS));
       }
       expect(values(await open()), {'precious': 1});
+    });
+
+    // Safari, when the page is closed or reloaded while it opens.
+    test('data that only cannot be read now is not: init throws, all is kept', () async {
+      final data = {for (var i = 0; i < 5000; i++) 'key$i': 'value number $i'};
+      await shut(await open(initialData: data));
+      await whileGunzipFails(() => expectLater(open(), throwsA(anything)));
+      expect(await rejected(), isEmpty);
+      expect(values(await open()), data);
     });
 
     test('copies are deleted after 30 days', () async {
