@@ -23,7 +23,13 @@ import 'web_platform.dart';
 /// and replaces it in one transaction, so a save based on older data fails
 /// and is tried again on top of the newer data.
 extension type _Head._(JSObject _) implements JSObject {
-  external factory _Head({String log, int seq, int base, int logBytes, int snapshotBytes});
+  external factory _Head({
+    String log,
+    int seq,
+    int base,
+    int logBytes,
+    int snapshotBytes,
+  });
 
   /// Random, new for a new container and after an erase. Log records are
   /// bound to it and to their number, not to a snapshot: they stay valid when
@@ -204,9 +210,11 @@ class IndexedDbStorage implements WebBackend {
   int get logRecords => (_head?.seq ?? 0) - (_head?.base ?? 0);
   int get storedBytes => (_head?.snapshotBytes ?? 0) + (_head?.logBytes ?? 0);
 
-  static StorageCodec _newCodec(StorageCodecConfig config) => StorageCodec(config,
-      compressAsync: hasGzip ? gzipBytes : null,
-      decompressAsync: hasGzip ? gunzipBytes : null);
+  static StorageCodec _newCodec(StorageCodecConfig config) => StorageCodec(
+    config,
+    compressAsync: hasGzip ? gzipBytes : null,
+    decompressAsync: hasGzip ? gunzipBytes : null,
+  );
 
   // ---- Opening -----------------------------------------------------------
 
@@ -214,14 +222,20 @@ class IndexedDbStorage implements WebBackend {
   /// is not available.
   Future<bool> connect() async {
     final head = await _transact('readonly', (transaction, result) {
-      _get(transaction.objectStore('heads').get(name.toJS), (value) => result(value));
+      _get(
+        transaction.objectStore('heads').get(name.toJS),
+        (value) => result(value),
+      );
     });
     return head != null;
   }
 
   @override
-  Future<void> init(Map<String, dynamic>? initialData, StorageCodecConfig config,
-      Durability durability) async {
+  Future<void> init(
+    Map<String, dynamic>? initialData,
+    StorageCodecConfig config,
+    Durability durability,
+  ) async {
     _codec = _newCodec(config);
     _oldCodec = _newCodec(config);
     _durability = durability == Durability.os ? 'relaxed' : 'strict';
@@ -237,7 +251,9 @@ class IndexedDbStorage implements WebBackend {
       }
       OldData? old;
       await LocalStorage.whileUnchanged(
-          name, () async => old = await LocalStorage.readOld(name, _codec));
+        name,
+        () async => old = await LocalStorage.readOld(name, _codec),
+      );
       await step('old data read');
       opened = old == null ? await _create() : await _migrate(old!);
     }
@@ -257,10 +273,12 @@ class IndexedDbStorage implements WebBackend {
     }
     try {
       // A tab that was frozen may have missed messages.
-      _lifecycle = AppLifecycleListener(onShow: () {
-        _catchUpSoon();
-        _mergeOldSoon();
-      });
+      _lifecycle = AppLifecycleListener(
+        onShow: () {
+          _catchUpSoon();
+          _mergeOldSoon();
+        },
+      );
     } catch (_) {
       // No Flutter binding (plain Dart).
     }
@@ -273,10 +291,17 @@ class IndexedDbStorage implements WebBackend {
   Future<bool> _create() async {
     // Refuse initial data that cannot be stored before anything is written.
     final texts = <String, String?>{
-      for (final MapEntry(:key, :value) in _data.entries) key: json.encode(value),
+      for (final MapEntry(:key, :value) in _data.entries)
+        key: json.encode(value),
     };
     creationFailed = true;
-    final head = await _storeSnapshot(null, _randomId(), 0, texts, (stored) => stored == null);
+    final head = await _storeSnapshot(
+      null,
+      _randomId(),
+      0,
+      texts,
+      (stored) => stored == null,
+    );
     creationFailed = false;
     if (head != null) _head = head;
     return head != null;
@@ -295,17 +320,24 @@ class IndexedDbStorage implements WebBackend {
     final hash = stored == null ? '' : await _hashOf(stored);
     creationFailed = true;
     final head = await _storeSnapshot(
-        null, _randomId(), 0, old.texts, (stored) => stored == null,
-        also: (transaction, head, pieces) {
-      // Data from the default container's old name is not what version 2 has
-      // under the current one, so it can not be compared with that later.
-      final comparable = !old.unreadable && !old.fromLegacyName;
-      _putOld(transaction,
+      null,
+      _randomId(),
+      0,
+      old.texts,
+      (stored) => stored == null,
+      also: (transaction, head, pieces) {
+        // Data from the default container's old name is not what version 2 has
+        // under the current one, so it can not be compared with that later.
+        final comparable = !old.unreadable && !old.fromLegacyName;
+        _putOld(
+          transaction,
           hash: hash,
           baseHead: comparable ? head : null,
           base: comparable ? pieces : null,
-          unreadable: old.unreadable);
-    });
+          unreadable: old.unreadable,
+        );
+      },
+    );
     creationFailed = false;
     if (head == null) return false;
     await step('migrated');
@@ -331,14 +363,22 @@ class IndexedDbStorage implements WebBackend {
       convert = manifest.needsRewrite;
     } on EncryptedFileWithoutKey {
       // Starting empty would go on unencrypted.
-      throw StateError('The container "$name" is encrypted. Pass its '
-          'encryptionKey or password to init.');
+      throw StateError(
+        'The container "$name" is encrypted. Pass its '
+        'encryptionKey or password to init.',
+      );
     } catch (e) {
       if (!isUnreadable(e)) rethrow;
       // Keep the unreadable data instead of destroying it, then start empty.
       logError('Can not read box $name ($e)');
       await _setAside(stored);
-      final fresh = await _storeSnapshot(null, _randomId(), 0, const {}, head.sameAs);
+      final fresh = await _storeSnapshot(
+        null,
+        _randomId(),
+        0,
+        const {},
+        head.sameAs,
+      );
       if (fresh == null) return false;
       _head = fresh;
       subject.value = <String, dynamic>{};
@@ -352,19 +392,32 @@ class IndexedDbStorage implements WebBackend {
       // Written again before init returns, so that later saves and opens can
       // rely on it.
       if (changes.damaged) {
-        logError('The change log of $name is damaged; '
-            '${changes.count} of ${head.seq - stored.from} records were used');
+        logError(
+          'The change log of $name is damaged; '
+          '${changes.count} of ${head.seq - stored.from} records were used',
+        );
         await _setAside(stored);
       }
       final old = convert ? await _readOldNote() : null;
       final base = old?.base == null ? null : await _convertBase(old!);
       final fresh = await _storeSnapshot(
-          stored, head.log, head.seq + 1, changes.texts, head.sameAs,
-          convert: convert, also: (transaction, _, _) {
-        if (old?.base == null) return;
-        _putOld(transaction,
-            hash: old!.hash, at: old.at, baseHead: base == null ? null : old.baseHead, base: base);
-      });
+        stored,
+        head.log,
+        head.seq + 1,
+        changes.texts,
+        head.sameAs,
+        convert: convert,
+        also: (transaction, _, _) {
+          if (old?.base == null) return;
+          _putOld(
+            transaction,
+            hash: old!.hash,
+            at: old.at,
+            baseHead: base == null ? null : old.baseHead,
+            base: base,
+          );
+        },
+      );
       if (fresh == null) return false;
       opened = fresh;
     }
@@ -391,7 +444,8 @@ class IndexedDbStorage implements WebBackend {
   void writeAll(Map<String, dynamic> values) {
     // Refuse the whole batch if any value cannot be encoded.
     final texts = <String, String?>{
-      for (final MapEntry(:key, :value) in values.entries) key: json.encode(value),
+      for (final MapEntry(:key, :value) in values.entries)
+        key: json.encode(value),
     };
     // Store everything before notifying: a listener that throws must not
     // leave part of the batch out.
@@ -510,7 +564,9 @@ class IndexedDbStorage implements WebBackend {
     _head = head;
     onSaved?.call();
     _channel?.postMessage(null);
-    if (head.logBytes > max(minLogBytesBeforeFold, head.snapshotBytes)) _foldSoon();
+    if (head.logBytes > max(minLogBytesBeforeFold, head.snapshotBytes)) {
+      _foldSoon();
+    }
   }
 
   /// For a save(): compares every value with what this tab last saw stored and
@@ -552,24 +608,39 @@ class IndexedDbStorage implements WebBackend {
   /// more work. An erase always writes a snapshot, so the erased data is gone
   /// from the database. Returns null, having stored nothing, if another tab
   /// saved since [_head].
-  Future<_Head?> _store(Map<String, String?> batch, bool cleared,
-      {void Function(web.IDBTransaction)? also}) async {
+  Future<_Head?> _store(
+    Map<String, String?> batch,
+    bool cleared, {
+    void Function(web.IDBTransaction)? also,
+  }) async {
     final known = _head;
-    bool fits(_Head? stored) => known == null ? stored == null : known.sameAs(stored);
+    bool fits(_Head? stored) =>
+        known == null ? stored == null : known.sameAs(stored);
 
     if (known == null || cleared) {
       final old = web.window.localStorage.getItem(name);
       final hash = old == null ? null : await _hashOf(old);
-      return _storeSnapshot(null, _randomId(), 0, batch, fits, also: (transaction, _, _) {
-        if (!cleared) return;
-        // Forget the old value in the same step, or it would come back.
-        final notes = transaction.objectStore('old');
-        _get(notes.get(name.toJS), (note) {
-          if (note == null && hash == null) return;
-          _putOld(transaction,
-              hash: hash ?? (note as _Old).hash, erased: true, remove: true);
-        });
-      });
+      return _storeSnapshot(
+        null,
+        _randomId(),
+        0,
+        batch,
+        fits,
+        also: (transaction, _, _) {
+          if (!cleared) return;
+          // Forget the old value in the same step, or it would come back.
+          final notes = transaction.objectStore('old');
+          _get(notes.get(name.toJS), (note) {
+            if (note == null && hash == null) return;
+            _putOld(
+              transaction,
+              hash: hash ?? (note as _Old).hash,
+              erased: true,
+              remove: true,
+            );
+          });
+        },
+      );
     }
     var length = 0;
     for (final text in batch.values) {
@@ -582,15 +653,25 @@ class IndexedDbStorage implements WebBackend {
       final changes = await _changesIn(stored, manifest.codec, Slices());
       if (changes.damaged) throw _unreadable();
       changes.texts.addAll(batch);
-      return _storeSnapshot(stored, known.log, known.seq + 1, changes.texts, fits,
-          also: (transaction, _, _) => also?.call(transaction));
+      return _storeSnapshot(
+        stored,
+        known.log,
+        known.seq + 1,
+        changes.texts,
+        fits,
+        also: (transaction, _, _) => also?.call(transaction),
+      );
     }
 
     final id = hexDecode(known.log);
     final records = <Uint8List>[];
     var bytes = 0;
     await for (final payload in _payloads(batch)) {
-      final record = await _codec.encodeLogRecord(payload, id, known.seq + records.length + 1);
+      final record = await _codec.encodeLogRecord(
+        payload,
+        id,
+        known.seq + records.length + 1,
+      );
       records.add(record);
       bytes += record.length;
     }
@@ -603,11 +684,12 @@ class IndexedDbStorage implements WebBackend {
       also?.call(transaction);
       // From the stored head: a fold may have changed the rest of it.
       return _Head(
-          log: stored.log,
-          seq: seq,
-          base: stored.base,
-          logBytes: stored.logBytes + bytes,
-          snapshotBytes: stored.snapshotBytes);
+        log: stored.log,
+        seq: seq,
+        base: stored.base,
+        logBytes: stored.logBytes + bytes,
+        snapshotBytes: stored.snapshotBytes,
+      );
     });
     if (head != null) {
       _head = head;
@@ -651,18 +733,34 @@ class IndexedDbStorage implements WebBackend {
   /// if the stored head [fits]. Pieces of [old] that nothing changed are
   /// kept as they are, unless all are to be [convert]ed to other encryption.
   /// The new state becomes [_head] and [_base].
-  Future<_Head?> _storeSnapshot(_Stored? old, String log, int seq,
-      Map<String, String?> changes, bool Function(_Head? stored) fits,
-      {bool convert = false,
-      void Function(web.IDBTransaction, _Head head, JSArray<JSUint8Array> pieces)?
-          also}) async {
-    final snapshot = await _encodeSnapshot(old, log, seq, changes, convert: convert);
+  Future<_Head?> _storeSnapshot(
+    _Stored? old,
+    String log,
+    int seq,
+    Map<String, String?> changes,
+    bool Function(_Head? stored) fits, {
+    bool convert = false,
+    void Function(web.IDBTransaction, _Head head, JSArray<JSUint8Array> pieces)?
+    also,
+  }) async {
+    final snapshot = await _encodeSnapshot(
+      old,
+      log,
+      seq,
+      changes,
+      convert: convert,
+    );
     await step('before storing a snapshot');
     final stored = await _commit(fits, (_, transaction) {
       transaction.objectStore('snapshots').put(snapshot.pieces, name.toJS);
       transaction.objectStore('log').delete(_keys(0));
       final head = _Head(
-          log: log, seq: seq, base: seq, logBytes: 0, snapshotBytes: snapshot.bytes);
+        log: log,
+        seq: seq,
+        base: seq,
+        logBytes: 0,
+        snapshotBytes: snapshot.bytes,
+      );
       also?.call(transaction, head, snapshot.pieces);
       return head;
     });
@@ -673,9 +771,14 @@ class IndexedDbStorage implements WebBackend {
     return stored;
   }
 
-  Future<({String log, JSArray<JSUint8Array> pieces, int bytes})> _encodeSnapshot(
-      _Stored? old, String log, int upTo, Map<String, String?> changes,
-      {bool convert = false}) async {
+  Future<({String log, JSArray<JSUint8Array> pieces, int bytes})>
+  _encodeSnapshot(
+    _Stored? old,
+    String log,
+    int upTo,
+    Map<String, String?> changes, {
+    bool convert = false,
+  }) async {
     final slices = Slices();
     final left = Map.of(changes);
     final running = Queue<Future<(JSUint8Array, String)>>();
@@ -740,13 +843,17 @@ class IndexedDbStorage implements WebBackend {
       pieces.add(bytes);
       fingerprints.add(fingerprint);
     }
-    final manifest = await _codec
-        .encode(json.encode({'log': log, 'upTo': upTo, 'pieces': fingerprints}));
+    final manifest = await _codec.encode(
+      json.encode({'log': log, 'upTo': upTo, 'pieces': fingerprints}),
+    );
     snapshots++;
     return (
       log: log,
       pieces: [manifest.toJS, ...pieces].toJS,
-      bytes: pieces.fold(manifest.length, (sum, piece) => sum + piece.toDart.length),
+      bytes: pieces.fold(
+        manifest.length,
+        (sum, piece) => sum + piece.toDart.length,
+      ),
     );
   }
 
@@ -754,11 +861,13 @@ class IndexedDbStorage implements WebBackend {
 
   void _foldSoon() {
     if (_folding != null || _closed) return;
-    _folding = _fold().catchError((Object e) {
-      // The log keeps everything, so nothing is lost; the next save tries
-      // again.
-      logError('Could not fold the change log of $name ($e)');
-    }).whenComplete(() => _folding = null);
+    _folding = _fold()
+        .catchError((Object e) {
+          // The log keeps everything, so nothing is lost; the next save tries
+          // again.
+          logError('Could not fold the change log of $name ($e)');
+        })
+        .whenComplete(() => _folding = null);
   }
 
   /// Replaces the snapshot by one that includes the log so far. Saves go on
@@ -770,7 +879,12 @@ class IndexedDbStorage implements WebBackend {
     final (manifest, _) = await _checkSnapshot(stored);
     final changes = await _changesIn(stored, manifest.codec, Slices());
     if (changes.damaged) throw _unreadable();
-    final snapshot = await _encodeSnapshot(stored, from.log, from.seq, changes.texts);
+    final snapshot = await _encodeSnapshot(
+      stored,
+      from.log,
+      from.seq,
+      changes.texts,
+    );
     final folded = await _commit(
       // Not if the container was erased, or folded by another tab.
       (now) => now?.log == from.log && now?.base == from.base,
@@ -778,11 +892,12 @@ class IndexedDbStorage implements WebBackend {
         transaction.objectStore('snapshots').put(snapshot.pieces, name.toJS);
         transaction.objectStore('log').delete(_keys(0, from.seq));
         return _Head(
-            log: now!.log,
-            seq: now.seq,
-            base: from.seq,
-            logBytes: now.logBytes - from.logBytes,
-            snapshotBytes: snapshot.bytes);
+          log: now!.log,
+          seq: now.seq,
+          base: from.seq,
+          logBytes: now.logBytes - from.logBytes,
+          snapshotBytes: snapshot.bytes,
+        );
       },
     );
     if (folded == null) return;
@@ -793,8 +908,12 @@ class IndexedDbStorage implements WebBackend {
         base.log == from.log &&
         base.from <= from.seq &&
         base.seq >= from.seq) {
-      _base = _Base(from.log, from.seq, snapshot.pieces,
-          base.records.sublist(from.seq - base.from));
+      _base = _Base(
+        from.log,
+        from.seq,
+        snapshot.pieces,
+        base.records.sublist(from.seq - base.from),
+      );
     }
     // Only if no other tab saved: then its records are still to be read.
     if (folded.sameAs(_head)) _head = folded;
@@ -806,12 +925,15 @@ class IndexedDbStorage implements WebBackend {
     _stale = true;
     if (_catchUpQueued || _closed) return;
     _catchUpQueued = true;
-    _work.add(() {
-      _catchUpQueued = false;
-      return _catchUp();
-    }).catchError((Object e) {
-      logError('Can not read what another tab stored in $name ($e)');
-    }).ignore();
+    _work
+        .add(() {
+          _catchUpQueued = false;
+          return _catchUp();
+        })
+        .catchError((Object e) {
+          logError('Can not read what another tab stored in $name ($e)');
+        })
+        .ignore();
   }
 
   /// Applies what other tabs stored since [_head] to the values and tells
@@ -934,10 +1056,14 @@ class IndexedDbStorage implements WebBackend {
   }
 
   /// The JSON texts of [pieces], in order, with their index.
-  Stream<(String, int)> _texts(List<JSUint8Array> pieces, _Manifest manifest) async* {
+  Stream<(String, int)> _texts(
+    List<JSUint8Array> pieces,
+    _Manifest manifest,
+  ) async* {
     Future<String> decode(int i) async {
       final bytes = pieces[i].toDart;
-      if (hexEncode(await StorageCodec.fingerprintOf(bytes)) != manifest.fingerprints[i]) {
+      if (hexEncode(await StorageCodec.fingerprintOf(bytes)) !=
+          manifest.fingerprints[i]) {
         throw _unreadable();
       }
       return (await _codec.decode(bytes)).plaintext;
@@ -954,8 +1080,12 @@ class IndexedDbStorage implements WebBackend {
   }
 
   /// The changes in [stored]'s log records, up to the first unreadable one.
-  Future<_Changes> _changesIn(_Stored stored, StorageCodec codec, Slices slices,
-      [int? upTo]) async {
+  Future<_Changes> _changesIn(
+    _Stored stored,
+    StorageCodec codec,
+    Slices slices, [
+    int? upTo,
+  ]) async {
     final texts = <String, String?>{};
     final id = hexDecode(stored.head.log);
     final expected = (upTo ?? stored.head.seq) - stored.from;
@@ -966,7 +1096,10 @@ class IndexedDbStorage implements WebBackend {
       final payload = bytes.length < 4
           ? null
           : await codec.decodeLogRecord(
-              Uint8List.sublistView(bytes, 4), id, stored.from + count + 1);
+              Uint8List.sublistView(bytes, 4),
+              id,
+              stored.from + count + 1,
+            );
       if (payload == null) break;
       final change = splitDocument(payload);
       for (final key in (json.decode(change['d']!) as List).cast<String>()) {
@@ -993,20 +1126,27 @@ class IndexedDbStorage implements WebBackend {
     return texts..addAll(changes.texts);
   }
 
-  _UnreadableError _unreadable() => _UnreadableError('The stored data of "$name" can not be read. '
-      'It was damaged, or another tab stored it with a different key.');
+  _UnreadableError _unreadable() => _UnreadableError(
+    'The stored data of "$name" can not be read. '
+    'It was damaged, or another tab stored it with a different key.',
+  );
 
   // ---- Data of version 2 in localStorage ---------------------------------
 
   void _mergeOldSoon() {
     if (_mergeOldQueued || _closed) return;
     _mergeOldQueued = true;
-    _work.add(() {
-      _mergeOldQueued = false;
-      return _mergeOld();
-    }).catchError((Object e) {
-      logError('Could not take over changes of an older version to $name ($e)');
-    }).ignore();
+    _work
+        .add(() {
+          _mergeOldQueued = false;
+          return _mergeOld();
+        })
+        .catchError((Object e) {
+          logError(
+            'Could not take over changes of an older version to $name ($e)',
+          );
+        })
+        .ignore();
   }
 
   static Future<String> _hashOf(String stored) async =>
@@ -1014,27 +1154,33 @@ class IndexedDbStorage implements WebBackend {
 
   Future<_Old?> _readOldNote() async =>
       await _transact('readonly', (transaction, result) {
-        _get(transaction.objectStore('old').get(name.toJS), result);
-      }) as _Old?;
+            _get(transaction.objectStore('old').get(name.toJS), result);
+          })
+          as _Old?;
 
-  void _putOld(web.IDBTransaction transaction,
-          {required String hash,
-          int? at,
-          _Head? baseHead,
-          JSArray<JSUint8Array>? base,
-          bool unreadable = false,
-          bool erased = false,
-          bool remove = false}) =>
-      transaction.objectStore('old').put(
-          _Old(
-              hash: hash,
-              at: at ?? now().millisecondsSinceEpoch,
-              baseHead: baseHead,
-              base: base,
-              unreadable: unreadable,
-              erased: erased,
-              remove: remove),
-          name.toJS);
+  void _putOld(
+    web.IDBTransaction transaction, {
+    required String hash,
+    int? at,
+    _Head? baseHead,
+    JSArray<JSUint8Array>? base,
+    bool unreadable = false,
+    bool erased = false,
+    bool remove = false,
+  }) => transaction
+      .objectStore('old')
+      .put(
+        _Old(
+          hash: hash,
+          at: at ?? now().millisecondsSinceEpoch,
+          baseHead: baseHead,
+          base: base,
+          unreadable: unreadable,
+          erased: erased,
+          remove: remove,
+        ),
+        name.toJS,
+      );
 
   /// Takes over what version 2 changed in localStorage since the container was
   /// moved: in a tab that was still open, or because the app went back to it
@@ -1048,7 +1194,8 @@ class IndexedDbStorage implements WebBackend {
       final note = await _readOldNote();
       final hash = await _hashOf(stored);
       final seen = note?.hash == hash;
-      final expired = note != null &&
+      final expired =
+          note != null &&
           now().millisecondsSinceEpoch - note.at > oldRetention.inMilliseconds;
       if (seen && (note!.remove || (expired && !note.unreadable))) {
         return _removeOld(stored, note);
@@ -1056,9 +1203,13 @@ class IndexedDbStorage implements WebBackend {
       if (seen && !note!.unreadable) return;
       if (note != null && note.erased && !expired) {
         // Most likely from a tab that still had the erased data.
-        logError('Ignored what an older version stored in $name after it was erased');
-        await _transact('readwrite',
-            (transaction, _) => _putOld(transaction, hash: hash, erased: true));
+        logError(
+          'Ignored what an older version stored in $name after it was erased',
+        );
+        await _transact(
+          'readwrite',
+          (transaction, _) => _putOld(transaction, hash: hash, erased: true),
+        );
         return;
       }
 
@@ -1072,9 +1223,15 @@ class IndexedDbStorage implements WebBackend {
         logError('Can not read what an older version stored in $name ($e)');
         // Keep the base: a later value may be readable again.
         await _transact(
-            'readwrite',
-            (transaction, _) => _putOld(transaction,
-                hash: hash, baseHead: note?.baseHead, base: note?.base, unreadable: true));
+          'readwrite',
+          (transaction, _) => _putOld(
+            transaction,
+            hash: hash,
+            baseHead: note?.baseHead,
+            base: note?.base,
+            unreadable: true,
+          ),
+        );
         return;
       }
       final base = await _baseTexts(note);
@@ -1095,9 +1252,18 @@ class IndexedDbStorage implements WebBackend {
       }
       final next = await _encodeSnapshot(null, _randomId(), 0, theirs);
       final nextHead = _Head(
-          log: next.log, seq: 0, base: 0, logBytes: 0, snapshotBytes: next.bytes);
-      void noteIt(web.IDBTransaction transaction) =>
-          _putOld(transaction, hash: hash, baseHead: nextHead, base: next.pieces);
+        log: next.log,
+        seq: 0,
+        base: 0,
+        logBytes: 0,
+        snapshotBytes: next.bytes,
+      );
+      void noteIt(web.IDBTransaction transaction) => _putOld(
+        transaction,
+        hash: hash,
+        baseHead: nextHead,
+        base: next.pieces,
+      );
       await step('before merging');
       if (batch.isEmpty) {
         await _transact('readwrite', (transaction, _) => noteIt(transaction));
@@ -1124,7 +1290,9 @@ class IndexedDbStorage implements WebBackend {
       final Map<String, String?> texts;
       try {
         texts = await LocalStorage.decodeOld(
-            web.window.localStorage.getItem(legacyKey)!, _oldCodec);
+          web.window.localStorage.getItem(legacyKey)!,
+          _oldCodec,
+        );
       } catch (e) {
         logError('Could not convert $legacyKey, left untouched ($e)');
         return;
@@ -1142,20 +1310,26 @@ class IndexedDbStorage implements WebBackend {
     LocalStorage.markLegacyChecked(name);
   }
 
-  void _applyTexts(Map<String, String?> texts) => _apply({
-        for (final MapEntry(:key, value: text) in texts.entries)
-          if (text != null) key: json.decode(text),
-      }, {
-        for (final MapEntry(:key, value: text) in texts.entries)
-          if (text == null) key,
-      });
+  void _applyTexts(Map<String, String?> texts) => _apply(
+    {
+      for (final MapEntry(:key, value: text) in texts.entries)
+        if (text != null) key: json.decode(text),
+    },
+    {
+      for (final MapEntry(:key, value: text) in texts.entries)
+        if (text == null) key,
+    },
+  );
 
   /// Deletes [stored] from localStorage. Noted first, together with dropping
   /// the base: if this stops in between, the next open deletes it.
   Future<void> _removeOld(String stored, _Old note) async {
     if (!note.remove) {
-      await _transact('readwrite',
-          (transaction, _) => _putOld(transaction, hash: note.hash, at: note.at, remove: true));
+      await _transact(
+        'readwrite',
+        (transaction, _) =>
+            _putOld(transaction, hash: note.hash, at: note.at, remove: true),
+      );
       await step('old data to be deleted');
     }
     final storage = web.window.localStorage;
@@ -1175,18 +1349,23 @@ class IndexedDbStorage implements WebBackend {
   }
 
   static _Stored _baseOf(_Old note) => (
-        head: note.baseHead!,
-        snapshot: note.base,
-        from: 0,
-        records: <JSUint8Array>[].toJS,
-      );
+    head: note.baseHead!,
+    snapshot: note.base,
+    from: 0,
+    records: <JSUint8Array>[].toJS,
+  );
 
   /// The base of [note], encrypted as configured now.
   Future<JSArray<JSUint8Array>?> _convertBase(_Old note) async {
     try {
       final head = note.baseHead!;
-      final base =
-          await _encodeSnapshot(_baseOf(note), head.log, 0, const {}, convert: true);
+      final base = await _encodeSnapshot(
+        _baseOf(note),
+        head.log,
+        0,
+        const {},
+        convert: true,
+      );
       return base.pieces;
     } catch (e) {
       if (!isUnreadable(e)) rethrow;
@@ -1218,7 +1397,8 @@ class IndexedDbStorage implements WebBackend {
   /// not copied again (its time is refreshed instead). When all places are
   /// taken, the newest copy is replaced: the earliest ones are usually the
   /// data that was there before the failures began.
-  Future<void> _setAside(_Stored stored) => _transact('readwrite', (transaction, _) {
+  Future<void> _setAside(_Stored stored) =>
+      _transact('readwrite', (transaction, _) {
         final rejected = transaction.objectStore('rejected');
         final keysRequest = rejected.getAllKeys(_keys(0));
         _get(rejected.getAll(_keys(0)), (result) {
@@ -1232,7 +1412,8 @@ class IndexedDbStorage implements WebBackend {
           }
           if (place == null) {
             final taken = {
-              for (final key in keys) ((key as JSArray<JSAny>).toDart[1] as JSNumber).toDartInt,
+              for (final key in keys)
+                ((key as JSArray<JSAny>).toDart[1] as JSNumber).toDartInt,
             };
             final free = [
               for (var i = 1; i <= _maxRejected; i++)
@@ -1241,25 +1422,30 @@ class IndexedDbStorage implements WebBackend {
             place = free.isEmpty ? keys[newest] : _key(free.first);
           }
           rejected.put(
-              _Rejected(
-                  at: now().millisecondsSinceEpoch,
-                  head: stored.head,
-                  snapshot: stored.snapshot,
-                  records: stored.records),
-              place);
+            _Rejected(
+              at: now().millisecondsSinceEpoch,
+              head: stored.head,
+              snapshot: stored.snapshot,
+              records: stored.records,
+            ),
+            place,
+          );
         });
       });
 
-  Future<void> _deleteExpiredRejected() => _transact('readwrite', (transaction, _) {
-        final oldest = now().subtract(rejectedRetention).millisecondsSinceEpoch;
-        final request = transaction.objectStore('rejected').openCursor(_keys(0));
-        _get(request, (result) {
-          final cursor = result as web.IDBCursorWithValue?;
-          if (cursor == null) return;
-          if ((cursor.value as _Rejected).at < oldest) cursor.delete();
-          cursor.continue_();
-        });
-      });
+  Future<void> _deleteExpiredRejected() => _transact('readwrite', (
+    transaction,
+    _,
+  ) {
+    final oldest = now().subtract(rejectedRetention).millisecondsSinceEpoch;
+    final request = transaction.objectStore('rejected').openCursor(_keys(0));
+    _get(request, (result) {
+      final cursor = result as web.IDBCursorWithValue?;
+      if (cursor == null) return;
+      if ((cursor.value as _Rejected).at < oldest) cursor.delete();
+      cursor.continue_();
+    });
+  });
 
   // ---- IndexedDB ---------------------------------------------------------
 
@@ -1303,13 +1489,15 @@ class IndexedDbStorage implements WebBackend {
       _get(transaction.objectStore('heads').get(name.toJS), (result) {
         final head = result as _Head?;
         if (head == null) return;
-        final newer = known != null &&
+        final newer =
+            known != null &&
             head.log == known.log &&
             known.seq >= head.base &&
             _base?.from == head.base;
         final from = newer ? known.seq : head.base;
-        final snapshot =
-            newer ? null : transaction.objectStore('snapshots').get(name.toJS);
+        final snapshot = newer
+            ? null
+            : transaction.objectStore('snapshots').get(name.toJS);
         _get(transaction.objectStore('log').getAll(_keys(from)), (records) {
           stored = (
             head: head,
@@ -1325,8 +1513,10 @@ class IndexedDbStorage implements WebBackend {
 
   /// Runs [change] and stores the head it returns, if the stored head [fits].
   /// Returns the new head, or null if nothing was stored.
-  Future<_Head?> _commit(bool Function(_Head? stored) fits,
-      _Head Function(_Head? stored, web.IDBTransaction) change) async {
+  Future<_Head?> _commit(
+    bool Function(_Head? stored) fits,
+    _Head Function(_Head? stored, web.IDBTransaction) change,
+  ) async {
     final next = await _transact('readwrite', (transaction, result) {
       final heads = transaction.objectStore('heads');
       _get(heads.get(name.toJS), (value) {
@@ -1350,15 +1540,20 @@ class IndexedDbStorage implements WebBackend {
   /// while in the background), so a failure is tried once on a new one. That
   /// is safe for [_commit]: if the first try was stored after all, the head
   /// no longer fits.
-  Future<JSAny?> _transact(String mode,
-      void Function(web.IDBTransaction, void Function(JSAny?) result) body) async {
-    for (var retry = false;; retry = true) {
+  Future<JSAny?> _transact(
+    String mode,
+    void Function(web.IDBTransaction, void Function(JSAny?) result) body,
+  ) async {
+    for (var retry = false; ; retry = true) {
       final reused = _db != null;
       final db = _db ??= await _connect();
       final web.IDBTransaction transaction;
       try {
-        transaction = db.transaction([for (final store in _stores) store.toJS].toJS, mode,
-            web.IDBTransactionOptions(durability: _durability));
+        transaction = db.transaction(
+          [for (final store in _stores) store.toJS].toJS,
+          mode,
+          web.IDBTransactionOptions(durability: _durability),
+        );
       } catch (e) {
         _db = null;
         if (retry || !reused) throw StateError('IndexedDB: $e');
@@ -1399,7 +1594,9 @@ class IndexedDbStorage implements WebBackend {
     }).toJS;
     // Some browsers have left this request unanswered at times.
     final timeout = Timer(const Duration(seconds: 10), () {
-      if (!done.isCompleted) done.completeError(StateError('IndexedDB does not answer'));
+      if (!done.isCompleted) {
+        done.completeError(StateError('IndexedDB does not answer'));
+      }
     });
     request.onsuccess = ((web.Event _) {
       timeout.cancel();
@@ -1418,7 +1615,10 @@ class IndexedDbStorage implements WebBackend {
       timeout.cancel();
       if (done.isCompleted) return;
       done.completeError(
-          StateError('IndexedDB: ${request.error?.name} ${request.error?.message}'));
+        StateError(
+          'IndexedDB: ${request.error?.name} ${request.error?.message}',
+        ),
+      );
     }).toJS;
     return done.future;
   }
@@ -1438,7 +1638,9 @@ class IndexedDbStorage implements WebBackend {
 class _Base {
   _Base(this.log, this.from, this.snapshot, this.records);
   _Base.of(_Stored stored)
-      : this(stored.head.log, stored.from, stored.snapshot!, [...stored.records.toDart]);
+    : this(stored.head.log, stored.from, stored.snapshot!, [
+        ...stored.records.toDart,
+      ]);
 
   final String log;
   final int from;
@@ -1449,11 +1651,11 @@ class _Base {
   int get seq => from + records.length;
 
   _Stored get stored => (
-        head: _Head(log: log, seq: seq, base: from, logBytes: 0, snapshotBytes: 0),
-        snapshot: snapshot,
-        from: from,
-        records: [...records].toJS,
-      );
+    head: _Head(log: log, seq: seq, base: from, logBytes: 0, snapshotBytes: 0),
+    snapshot: snapshot,
+    from: from,
+    records: [...records].toJS,
+  );
 }
 
 /// A [StateError] that [isUnreadable] recognizes: the stored parts do not fit

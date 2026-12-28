@@ -43,8 +43,10 @@ import '../log.dart';
 
 /// Where an unreadable file at [path] is kept: `<path>.rejected`, then
 /// `<path>.rejected.2` up to `.rejected.5`.
-List<String> rejectedPaths(String path) =>
-    ['$path.rejected', for (var i = 2; i <= 5; i++) '$path.rejected.$i'];
+List<String> rejectedPaths(String path) => [
+  '$path.rejected',
+  for (var i = 2; i <= 5; i++) '$path.rejected.$i',
+];
 
 /// How long a `.rejected` copy is kept after it was last rejected. Copies
 /// older than this are deleted when the container is opened.
@@ -63,8 +65,16 @@ const _foldRetries = 6;
 const _minLogBytesBeforeCompaction = 64 * 1024;
 
 class WorkerInit {
-  WorkerInit(this.replyTo, this.mainPath, this.backupPath, this.logPath, this.legacyPaths,
-      this.config, {this.fsyncLog = true, this.parent});
+  WorkerInit(
+    this.replyTo,
+    this.mainPath,
+    this.backupPath,
+    this.logPath,
+    this.legacyPaths,
+    this.config, {
+    this.fsyncLog = true,
+    this.parent,
+  });
   final SendPort replyTo;
 
   /// The opener's isolate (its control port). The worker stops when it
@@ -87,8 +97,14 @@ class WorkerInit {
 
 /// First message from the worker.
 class WorkerReady {
-  WorkerReady(this.port, this.hasData, this.warnings,
-      {this.legacyPasswordRequired, this.legacyRejected, this.error});
+  WorkerReady(
+    this.port,
+    this.hasData,
+    this.warnings, {
+    this.legacyPasswordRequired,
+    this.legacyRejected,
+    this.error,
+  });
   final SendPort port;
 
   /// The 1.x file that could not be read because no password was given, when
@@ -178,9 +194,12 @@ class _DecodeJob {
 void _splitForUi(_DecodeJob job) {
   final doc = job.document;
   final text = doc is String ? doc : utf8.decode(gzip.decode(doc as List<int>));
-  Isolate.exit(job.replyTo, LoadedData({
-    for (final e in splitDocument(text).entries) e.key: RawJson(e.value),
-  }));
+  Isolate.exit(
+    job.replyTo,
+    LoadedData({
+      for (final e in splitDocument(text).entries) e.key: RawJson(e.value),
+    }),
+  );
 }
 
 class FlushRequest {
@@ -232,19 +251,34 @@ Future<void> storageWorkerMain(WorkerInit init) async {
     // stored data, which may be readable next time.
     worker.shutdown();
     port.close();
-    init.replyTo.send(WorkerReady(port.sendPort, false, warnings,
+    init.replyTo.send(
+      WorkerReady(
+        port.sendPort,
+        false,
+        warnings,
         error: switch (e) {
           FileSystemException() => e,
-          EncryptedFileWithoutKey() => StateError('The container ${init.mainPath} '
-              'is encrypted. Pass its encryptionKey or password to init.'),
+          EncryptedFileWithoutKey() => StateError(
+            'The container ${init.mainPath} '
+            'is encrypted. Pass its encryptionKey or password to init.',
+          ),
           _ => Exception('Could not open ${init.mainPath}: $e'),
-        }));
+        },
+      ),
+    );
     return;
   }
   final needsPassword = document == null ? worker.legacyPasswordMissing : null;
   final rejected = document == null ? worker.legacyRejected : null;
-  init.replyTo.send(WorkerReady(port.sendPort, document != null, warnings,
-      legacyPasswordRequired: needsPassword, legacyRejected: rejected));
+  init.replyTo.send(
+    WorkerReady(
+      port.sendPort,
+      document != null,
+      warnings,
+      legacyPasswordRequired: needsPassword,
+      legacyRejected: rejected,
+    ),
+  );
   if (needsPassword != null || rejected != null) {
     // Nothing was written; stop without creating any file.
     port.close();
@@ -253,8 +287,12 @@ Future<void> storageWorkerMain(WorkerInit init) async {
   if (document != null) {
     // The worker itself only keeps each key's JSON text; a helper cuts the
     // document into the same texts for the UI isolate.
-    await Isolate.spawn(_splitForUi, _DecodeJob(init.replyTo, document),
-        onError: init.replyTo, debugName: 'OrcaSecureStorage:decode');
+    await Isolate.spawn(
+      _splitForUi,
+      _DecodeJob(init.replyTo, document),
+      onError: init.replyTo,
+      debugName: 'OrcaSecureStorage:decode',
+    );
     document = null;
   }
   // Fold a replayed log into a new snapshot after replying, so opening the
@@ -268,7 +306,10 @@ Future<void> storageWorkerMain(WorkerInit init) async {
   port.listen((msg) {
     if (msg == _parentExited) {
       // Finish what was sent, then stop: nobody is left to answer.
-      worker.serial(() async => worker.shutdown()).whenComplete(port.close).ignore();
+      worker
+          .serial(() async => worker.shutdown())
+          .whenComplete(port.close)
+          .ignore();
       return;
     }
     final int id;
@@ -286,15 +327,16 @@ Future<void> storageWorkerMain(WorkerInit init) async {
         port.close();
       }
 
-      worker.serial(() async => worker.shutdown()).then(
-            (_) => reply(null),
-            onError: (Object e) => reply('$e'),
-          );
+      worker
+          .serial(() async => worker.shutdown())
+          .then((_) => reply(null), onError: (Object e) => reply('$e'));
       return;
     } else {
       return;
     }
-    worker.serial(job).then(
+    worker
+        .serial(job)
+        .then(
           (_) => init.replyTo.send(FlushReply(id, null)),
           onError: (Object e) => init.replyTo.send(FlushReply(id, '$e')),
         );
@@ -303,13 +345,13 @@ Future<void> storageWorkerMain(WorkerInit init) async {
 
 class _Worker {
   _Worker(this.init)
-      : _codec = StorageCodec(
-          init.config,
-          // Level 1: ~7x smaller for typical JSON at a fraction of the cost
-          // of higher levels.
-          compress: GZipCodec(level: 1).encoder,
-          decompress: gzip.decoder,
-        );
+    : _codec = StorageCodec(
+        init.config,
+        // Level 1: ~7x smaller for typical JSON at a fraction of the cost
+        // of higher levels.
+        compress: GZipCodec(level: 1).encoder,
+        decompress: gzip.decoder,
+      );
   final WorkerInit init;
   final StorageCodec _codec;
   final Map<String, String> _cache = <String, String>{};
@@ -420,7 +462,10 @@ class _Worker {
 
   /// Fills the cache from the main [snapshot] and its log; returns what
   /// [load] returns.
-  Future<Object> _openSnapshot(_Snapshot snapshot, List<String> warnings) async {
+  Future<Object> _openSnapshot(
+    _Snapshot snapshot,
+    List<String> warnings,
+  ) async {
     final replay = await _replayLog(snapshot, warnings, fromBackup: false);
     _cache
       ..clear()
@@ -442,7 +487,9 @@ class _Worker {
         warnings.add('Could not start a change log ($e)');
       }
     }
-    return replay ? assembleDocument(_cache) : (snapshot.compressed ?? snapshot.text);
+    return replay
+        ? assembleDocument(_cache)
+        : (snapshot.compressed ?? snapshot.text);
   }
 
   /// Whether the change log on disk was started for the snapshot in [file].
@@ -451,7 +498,10 @@ class _Worker {
     if (!log.existsSync()) return false;
     final fingerprint = _codec.readLogHeader(await log.readAsBytes());
     return fingerprint != null &&
-        _sameBytes(fingerprint, await StorageCodec.fingerprintOf(await file.readAsBytes()));
+        _sameBytes(
+          fingerprint,
+          await StorageCodec.fingerprintOf(await file.readAsBytes()),
+        );
   }
 
   static bool _hasData(File file) => file.existsSync() && file.lengthSync() > 0;
@@ -507,15 +557,24 @@ class _Worker {
     } else {
       values = splitDocument(text);
     }
-    return _Snapshot(text, values, doc.needsRewrite, await StorageCodec.fingerprintOf(bytes),
-        bytes.length, doc.compressed);
+    return _Snapshot(
+      text,
+      values,
+      doc.needsRewrite,
+      await StorageCodec.fingerprintOf(bytes),
+      bytes.length,
+      doc.compressed,
+    );
   }
 
   /// Applies the log's changes to [snapshot].data. Returns whether the files
   /// should be rewritten now (changes were applied, or the log is stale or
   /// damaged and must be replaced).
-  Future<bool> _replayLog(_Snapshot snapshot, List<String> warnings,
-      {required bool fromBackup}) async {
+  Future<bool> _replayLog(
+    _Snapshot snapshot,
+    List<String> warnings, {
+    required bool fromBackup,
+  }) async {
     final file = File(init.logPath);
     if (!file.existsSync()) return false;
     final bytes = await file.readAsBytes();
@@ -528,7 +587,10 @@ class _Worker {
       if (fromBackup) {
         // Belongs to a newer snapshot that could not be read: its changes
         // cannot be applied to the backup safely.
-        _keepLogAside(warnings, 'it belongs to a snapshot that could not be read');
+        _keepLogAside(
+          warnings,
+          'it belongs to a snapshot that could not be read',
+        );
       }
       // Otherwise it is from before the snapshot, which already contains it.
       return true;
@@ -537,20 +599,31 @@ class _Worker {
     var offset = StorageCodec.logHeaderLength;
     var seq = 0;
     while (offset + 4 <= bytes.length) {
-      final length = (bytes[offset] << 24) |
+      final length =
+          (bytes[offset] << 24) |
           (bytes[offset + 1] << 16) |
           (bytes[offset + 2] << 8) |
           bytes[offset + 3];
       if (offset + 4 + length > bytes.length) break; // torn last record
-      final body = Uint8List.sublistView(bytes, offset + 4, offset + 4 + length);
-      final payload = await _codec.decodeLogRecord(body, snapshot.fingerprint, seq);
+      final body = Uint8List.sublistView(
+        bytes,
+        offset + 4,
+        offset + 4 + length,
+      );
+      final payload = await _codec.decodeLogRecord(
+        body,
+        snapshot.fingerprint,
+        seq,
+      );
       if (payload == null || !_apply(snapshot.values, payload)) break;
       offset += 4 + length;
       seq++;
     }
     if (offset < bytes.length) {
-      _keepLogAside(warnings,
-          '${bytes.length - offset} bytes at its end are incomplete or damaged; $seq changes were applied');
+      _keepLogAside(
+        warnings,
+        '${bytes.length - offset} bytes at its end are incomplete or damaged; $seq changes were applied',
+      );
       return true;
     }
     return seq > 0;
@@ -612,12 +685,15 @@ class _Worker {
       orElse: () => '',
     );
     if (target.isEmpty) {
-      target = existing.reduce((a, b) =>
-          File(a).lastModifiedSync().isAfter(File(b).lastModifiedSync())
-              ? a
-              : b);
-      warnings.add('$target replaced: at most ${paths.length} rejected '
-          'copies are kept');
+      target = existing.reduce(
+        (a, b) => File(a).lastModifiedSync().isAfter(File(b).lastModifiedSync())
+            ? a
+            : b,
+      );
+      warnings.add(
+        '$target replaced: at most ${paths.length} rejected '
+        'copies are kept',
+      );
     }
     File(target).writeAsBytesSync(bytes, flush: true);
     // The time decides which copy is newest and when it expires.
@@ -699,7 +775,11 @@ class _Worker {
       return;
     }
 
-    final record = await _codec.encodeLogRecord(_payload(set, del), fingerprint, _seq);
+    final record = await _codec.encodeLogRecord(
+      _payload(set, del),
+      fingerprint,
+      _seq,
+    );
     try {
       await log.writeFrom(record);
       // fsync: durable before the write is acknowledged. With
@@ -751,7 +831,10 @@ class _Worker {
       await _compact();
     } catch (_) {
       if (retries > 0) {
-        _foldLater(_foldRetryDelay * (1 << (_foldRetries - retries)), retries - 1);
+        _foldLater(
+          _foldRetryDelay * (1 << (_foldRetries - retries)),
+          retries - 1,
+        );
       }
       rethrow;
     }
@@ -815,7 +898,7 @@ class _Worker {
     await tmp.writeAsBytes(bytes, flush: true);
     // Windows refuses to replace a file while another program (a virus
     // scanner, a backup) has it open, usually for a few milliseconds.
-    for (var wait = 10;; wait *= 2) {
+    for (var wait = 10; ; wait *= 2) {
       try {
         await tmp.rename(path);
         return;
@@ -836,8 +919,14 @@ class _Worker {
 }
 
 class _Snapshot {
-  _Snapshot(this.text, this.values, this.needsRewrite, this.fingerprint, this.length,
-      [this.compressed]);
+  _Snapshot(
+    this.text,
+    this.values,
+    this.needsRewrite,
+    this.fingerprint,
+    this.length, [
+    this.compressed,
+  ]);
 
   /// [text] compressed, when the file was ([DecodedDocument.compressed]).
   final List<int>? compressed;

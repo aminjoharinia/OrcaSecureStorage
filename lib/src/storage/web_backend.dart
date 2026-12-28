@@ -6,8 +6,11 @@ import '../durability.dart';
 /// given, and change it themselves.
 abstract interface class WebBackend {
   /// Loads the stored values, or stores [initialData] if there are none.
-  Future<void> init(Map<String, dynamic>? initialData, StorageCodecConfig config,
-      Durability durability);
+  Future<void> init(
+    Map<String, dynamic>? initialData,
+    StorageCodecConfig config,
+    Durability durability,
+  );
 
   void write(String key, dynamic value);
   void writeAll(Map<String, dynamic> values);

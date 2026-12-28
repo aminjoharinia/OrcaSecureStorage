@@ -42,8 +42,11 @@ class StorageImpl {
   static bool _isMarked(String container) =>
       web.window.localStorage.getItem(_markerOf(container)) != null;
 
-  Future<void> init(Map<String, dynamic>? initialData, StorageCodecConfig config,
-      Durability durability) async {
+  Future<void> init(
+    Map<String, dynamic>? initialData,
+    StorageCodecConfig config,
+    Durability durability,
+  ) async {
     if (!useIndexedDb) return _initLocal(initialData, config, durability);
     final marked = _isMarked(fileName);
     final indexedDb = IndexedDbStorage(fileName, subject);
@@ -53,7 +56,9 @@ class StorageImpl {
     } catch (e) {
       // Its data is there, only not now: opening it empty would hide that.
       if (marked) rethrow;
-      logError('IndexedDB is not available, using localStorage for $fileName ($e)');
+      logError(
+        'IndexedDB is not available, using localStorage for $fileName ($e)',
+      );
       return _initLocal(initialData, config, durability);
     }
     try {
@@ -62,7 +67,9 @@ class StorageImpl {
       await indexedDb.close();
       // Go on only if it could not be stored there (no space, for example).
       if (exists || !indexedDb.creationFailed) rethrow;
-      logError('Could not store $fileName in IndexedDB, using localStorage ($e)');
+      logError(
+        'Could not store $fileName in IndexedDB, using localStorage ($e)',
+      );
       return _initLocal(initialData, config, durability);
     }
     await IndexedDbStorage.step('opened');
@@ -82,8 +89,11 @@ class StorageImpl {
     }
   }
 
-  Future<void> _initLocal(Map<String, dynamic>? initialData, StorageCodecConfig config,
-      Durability durability) async {
+  Future<void> _initLocal(
+    Map<String, dynamic>? initialData,
+    StorageCodecConfig config,
+    Durability durability,
+  ) async {
     final local = LocalStorage(fileName, subject);
     await local.init(initialData, config, durability);
     _backend = local;

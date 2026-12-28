@@ -110,7 +110,11 @@ class LocalStorage implements WebBackend {
     container,
     if (container == OrcaSecureStorage.defaultContainer)
       OrcaSecureStorage.legacyDefaultContainer,
-    if (withCopies) ...['$container.gs', '$container.rejected', '$container$_checkedSuffix'],
+    if (withCopies) ...[
+      '$container.gs',
+      '$container.rejected',
+      '$container$_checkedSuffix',
+    ],
   ];
 
   /// Set once the value under the default container's old name was converted,
@@ -142,11 +146,15 @@ class LocalStorage implements WebBackend {
 
   /// Runs [job] while no tab of version 2 saves [container], once this tab
   /// sees what they saved last.
-  static Future<void> whileUnchanged(String container, Future<void> Function() job) {
+  static Future<void> whileUnchanged(
+    String container,
+    Future<void> Function() job,
+  ) {
     final tabs = TabLock('orca_secure_storage:$container');
     return tabs.run(() async {
       await tabs.waitForLatest(
-          () => _revisionOf(web.window.localStorage.getItem(container)));
+        () => _revisionOf(web.window.localStorage.getItem(container)),
+      );
       await job();
     });
   }
@@ -164,8 +172,10 @@ class LocalStorage implements WebBackend {
       } on LegacyPasswordMissing {
         throw LegacyPasswordRequiredException(container, container);
       } on EncryptedFileWithoutKey {
-        throw StateError('The container "$container" is encrypted. Pass its '
-            'encryptionKey or password to init.');
+        throw StateError(
+          'The container "$container" is encrypted. Pass its '
+          'encryptionKey or password to init.',
+        );
       } catch (e) {
         _throwIfRefused(container, container, text, e);
         if (!isUnreadable(e)) rethrow;
@@ -185,8 +195,10 @@ class LocalStorage implements WebBackend {
             throw LegacyPasswordRequiredException(container, legacyKey);
           }
           if (e is EncryptedFileWithoutKey) {
-            throw StateError('The container "$container" is encrypted. Pass its '
-                'encryptionKey or password to init.');
+            throw StateError(
+              'The container "$container" is encrypted. Pass its '
+              'encryptionKey or password to init.',
+            );
           }
           _throwIfRefused(container, legacyKey, legacyText, e);
           if (!isUnreadable(e)) rethrow;
@@ -201,19 +213,30 @@ class LocalStorage implements WebBackend {
   /// Throws if [error] says that the 1.x value [stored] under [key] was refused
   /// with these arguments (wrong password, or not encrypted). Starting empty
   /// would hide it, and delete it after a while; a later open can convert it.
-  static void _throwIfRefused(String container, String key, String stored, Object error) {
+  static void _throwIfRefused(
+    String container,
+    String key,
+    String stored,
+    Object error,
+  ) {
     if (error is StorageRejectedException && !stored.startsWith(_prefix)) {
       throw LegacyFileRejectedException(container, key, error.message);
     }
   }
 
   /// The JSON text of each value in [stored], a value of version 1 or 2.
-  static Future<Map<String, String?>> decodeOld(String stored, StorageCodec codec) async {
+  static Future<Map<String, String?>> decodeOld(
+    String stored,
+    StorageCodec codec,
+  ) async {
     final doc = await codec.decode(_bytesOf(stored));
     if (stored.startsWith(_prefix)) return {...splitDocument(doc.plaintext)};
     // 1.x: not integrity-checked, so parse it fully.
     final values = json.decode(doc.plaintext) as Map<String, dynamic>;
-    return {for (final MapEntry(:key, :value) in values.entries) key: json.encode(value)};
+    return {
+      for (final MapEntry(:key, :value) in values.entries)
+        key: json.encode(value),
+    };
   }
 
   bool _exists() => localStorage.getItem(fileName) != null || _legacyUnchecked;
@@ -229,7 +252,9 @@ class LocalStorage implements WebBackend {
     }
     const legacyKey = OrcaSecureStorage.legacyDefaultContainer;
     try {
-      final doc = await _codec.decode(_bytesOf(localStorage.getItem(legacyKey)!));
+      final doc = await _codec.decode(
+        _bytesOf(localStorage.getItem(legacyKey)!),
+      );
       final data = json.decode(doc.plaintext) as Map<String, dynamic>;
       await _writeToStorage(data);
       subject.value = data;
@@ -263,15 +288,18 @@ class LocalStorage implements WebBackend {
 
   /// Keeps other tabs from storing this container while [job] runs.
   Future<void> _locked(Future<void> Function() job) => _tabs.run(() async {
-        await _tabs.waitForLatest(() => _revisionOf(localStorage.getItem(fileName)));
-        await job();
-      });
+    await _tabs.waitForLatest(
+      () => _revisionOf(localStorage.getItem(fileName)),
+    );
+    await job();
+  });
 
   late final TabLock _tabs = TabLock('orca_secure_storage:$fileName');
 
   /// The start of a stored value: its header, which holds a random nonce (or
   /// id, when not encrypted) and so differs for every save.
-  static String? _revisionOf(String? stored) => stored?.substring(0, stored.length < 56 ? stored.length : 56);
+  static String? _revisionOf(String? stored) =>
+      stored?.substring(0, stored.length < 56 ? stored.length : 56);
 
   Future<void> _save() async {
     await _mergeStored(saving: true);
@@ -391,14 +419,23 @@ class LocalStorage implements WebBackend {
   void markAllDirty() => _dirty = _allDirty = true;
 
   @override
-  Future<void> init(Map<String, dynamic>? initialData, StorageCodecConfig config,
-      Durability durability) async {
+  Future<void> init(
+    Map<String, dynamic>? initialData,
+    StorageCodecConfig config,
+    Durability durability,
+  ) async {
     // localStorage has no fsync; the browser decides when it reaches disk.
-    _codec = StorageCodec(config,
-        compressAsync: hasGzip ? gzipBytes : null,
-        decompressAsync: hasGzip ? gunzipBytes : null);
+    _codec = StorageCodec(
+      config,
+      compressAsync: hasGzip ? gzipBytes : null,
+      decompressAsync: hasGzip ? gunzipBytes : null,
+    );
     try {
-      _lifecycle = AppLifecycleListener(onHide: saveNow, onPause: saveNow, onShow: _mergeSoon);
+      _lifecycle = AppLifecycleListener(
+        onHide: saveNow,
+        onPause: saveNow,
+        onShow: _mergeSoon,
+      );
     } catch (_) {
       // No Flutter binding (plain Dart): saves still happen after the delay.
     }
@@ -520,8 +557,10 @@ class LocalStorage implements WebBackend {
       throw LegacyPasswordRequiredException(fileName, legacyKey);
     } on EncryptedFileWithoutKey {
       // Starting empty would go on unencrypted.
-      throw StateError('The container "$fileName" is encrypted. Pass its '
-          'encryptionKey or password to init.');
+      throw StateError(
+        'The container "$fileName" is encrypted. Pass its '
+        'encryptionKey or password to init.',
+      );
     } catch (e) {
       _throwIfRefused(fileName, legacyKey, dataValue, e);
       if (!isUnreadable(e)) rethrow;
@@ -554,7 +593,12 @@ class LocalStorage implements WebBackend {
 
 /// A container of version 1 or 2, as [LocalStorage.readOld] found it.
 class OldData {
-  OldData(this.stored, this.texts, {this.unreadable = false, this.fromLegacyName = false});
+  OldData(
+    this.stored,
+    this.texts, {
+    this.unreadable = false,
+    this.fromLegacyName = false,
+  });
 
   /// What is stored under the container's own name, if anything.
   final String? stored;

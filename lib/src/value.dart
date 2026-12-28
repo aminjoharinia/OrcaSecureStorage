@@ -11,8 +11,10 @@ import 'package:flutter/foundation.dart' show ValueListenable, VoidCallback;
 /// `ValueListenableBuilder` works with it.
 /// The [ValueStorage.changes] of an erase: `''` first (what 2.6 and earlier
 /// sent), then every key that was removed.
-Map<String, dynamic> erasedChanges(Iterable<String> keys) =>
-    {'': null, for (final key in keys) key: null};
+Map<String, dynamic> erasedChanges(Iterable<String> keys) => {
+  '': null,
+  for (final key in keys) key: null,
+};
 
 class ValueStorage<T> implements ValueListenable<T?> {
   ValueStorage(this._value);

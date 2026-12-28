@@ -63,14 +63,16 @@ class StorageRejectedException implements Exception {
 /// cannot be derived. Unlike other rejections, the container must not start
 /// empty: its first save would hide the 1.x file for good.
 class LegacyPasswordMissing extends StorageRejectedException {
-  LegacyPasswordMissing() : super('1.x encrypted file; pass the password to read it');
+  LegacyPasswordMissing()
+    : super('1.x encrypted file; pass the password to read it');
 }
 
 /// An encrypted file was opened with neither a password nor a key. Unlike a
 /// wrong key, this is refused instead of starting empty: the container would
 /// go on unencrypted.
 class EncryptedFileWithoutKey extends StorageRejectedException {
-  EncryptedFileWithoutKey() : super('file is encrypted but no password or key was given');
+  EncryptedFileWithoutKey()
+    : super('file is encrypted but no password or key was given');
 }
 
 /// Whether [error], from reading stored data, says that the data itself cannot
@@ -86,7 +88,11 @@ bool isUnreadable(Object error) =>
 /// The plaintext of a decoded file and whether the file should be rewritten
 /// in the current format (it was 1.x, or its encryption differs from config).
 class DecodedDocument {
-  DecodedDocument(this.plaintext, {required this.needsRewrite, this.compressed});
+  DecodedDocument(
+    this.plaintext, {
+    required this.needsRewrite,
+    this.compressed,
+  });
   final String plaintext;
   final bool needsRewrite;
 
@@ -146,8 +152,13 @@ bool isCurrentFormat(List<int> bytes) {
 /// Encodes and decodes container files. Keeps the derived key so PBKDF2 runs
 /// once per container, not per write.
 class StorageCodec {
-  StorageCodec(this.config,
-      {this.compress, this.decompress, this.compressAsync, this.decompressAsync});
+  StorageCodec(
+    this.config, {
+    this.compress,
+    this.decompress,
+    this.compressAsync,
+    this.decompressAsync,
+  });
 
   final StorageCodecConfig config;
 
@@ -178,10 +189,14 @@ class StorageCodec {
 
   Future<AesGcmSecretKey> _keyFor(Uint8List salt, int iterations) async {
     final cached = _key;
-    if (cached != null && iterations == _iterations && _sameBytes(salt, _salt!)) {
+    if (cached != null &&
+        iterations == _iterations &&
+        _sameBytes(salt, _salt!)) {
       return cached;
     }
-    final pbkdf2 = await Pbkdf2SecretKey.importRawKey(utf8.encode(config.password!));
+    final pbkdf2 = await Pbkdf2SecretKey.importRawKey(
+      utf8.encode(config.password!),
+    );
     final bits = await pbkdf2.deriveBits(256, Hash.sha256, salt, iterations);
     final key = await AesGcmSecretKey.importRawKey(bits);
     _salt = salt;
@@ -197,7 +212,9 @@ class StorageCodec {
     if (gz == null && gzAsync != null && bytes.length >= compressAsyncFrom) {
       return _seal(await gzAsync(bytes), _flagCompressed);
     }
-    return gz == null ? _seal(bytes, 0) : _seal(gz.convert(bytes), _flagCompressed);
+    return gz == null
+        ? _seal(bytes, 0)
+        : _seal(gz.convert(bytes), _flagCompressed);
   }
 
   /// Like `encode(assembleDocument(encodedValues))`, without ever holding the
@@ -208,8 +225,9 @@ class StorageCodec {
     final gz = compress;
     if (gz == null) return encode(assembleDocument(encodedValues));
     final out = BytesBuilder(copy: true);
-    final utf8Sink = utf8.encoder
-        .startChunkedConversion(gz.startChunkedConversion(_BytesBuilderSink(out)));
+    final utf8Sink = utf8.encoder.startChunkedConversion(
+      gz.startChunkedConversion(_BytesBuilderSink(out)),
+    );
     final piece = StringBuffer();
     void write(String s) {
       piece.write(s);
@@ -292,7 +310,11 @@ class StorageCodec {
     fillRandomBytes(nonce);
     header.add(nonce);
     final headerBytes = header.takeBytes();
-    final cipherText = await key.encryptBytes(payload, nonce, additionalData: headerBytes);
+    final cipherText = await key.encryptBytes(
+      payload,
+      nonce,
+      additionalData: headerBytes,
+    );
     return (BytesBuilder(copy: false)
           ..add(headerBytes)
           ..add(cipherText))
@@ -351,22 +373,31 @@ class StorageCodec {
         case _kdfPbkdf2Sha256:
           if (config.password == null) {
             throw StorageRejectedException(
-                'file is protected by a password; pass it (with encryptionKey to convert the file)');
+              'file is protected by a password; pass it (with encryptionKey to convert the file)',
+            );
           }
           key = await _keyFor(salt, iterations);
           toRawKey = config.keyBytes != null;
         case _kdfRawKey:
           if (config.keyBytes == null) {
-            throw StorageRejectedException('file uses an encryption key; none was given');
+            throw StorageRejectedException(
+              'file uses an encryption key; none was given',
+            );
           }
           key = await _rawKeyFor();
         default:
           throw StorageRejectedException('unknown KDF $kdf');
       }
       try {
-        payload = await key.decryptBytes(r.rest(), nonce, additionalData: header);
+        payload = await key.decryptBytes(
+          r.rest(),
+          nonce,
+          additionalData: header,
+        );
       } on OperationError {
-        throw StorageRejectedException('wrong password or key, or tampered file');
+        throw StorageRejectedException(
+          'wrong password or key, or tampered file',
+        );
       }
       _snapshotKey = key;
     } else {
@@ -381,29 +412,43 @@ class StorageCodec {
       final gunzip = decompress;
       if (gunzip == null) {
         if (decompressAsync case final gunzipAsync?) {
-          final bytes = payload is Uint8List ? payload : Uint8List.fromList(payload);
+          final bytes = payload is Uint8List
+              ? payload
+              : Uint8List.fromList(payload);
           final Uint8List plain;
           try {
             plain = await gunzipAsync(bytes);
           } catch (e) {
             // Decrypting it proved that it is what was stored.
-            if (encrypted) throw StateError('could not decompress the data now ($e)');
+            if (encrypted) {
+              throw StateError('could not decompress the data now ($e)');
+            }
             rethrow;
           }
-          return DecodedDocument(utf8.decode(plain),
-              needsRewrite: needsRewrite, compressed: payload);
+          return DecodedDocument(
+            utf8.decode(plain),
+            needsRewrite: needsRewrite,
+            compressed: payload,
+          );
         }
         throw StorageRejectedException('compressed file, no decompressor here');
       }
       // Decompressed and decoded in pieces: the uncompressed bytes are never
       // held in full.
       late String text;
-      final sink = gunzip.startChunkedConversion(utf8.decoder
-          .startChunkedConversion(StringConversionSink.withCallback((s) => text = s)));
+      final sink = gunzip.startChunkedConversion(
+        utf8.decoder.startChunkedConversion(
+          StringConversionSink.withCallback((s) => text = s),
+        ),
+      );
       sink
         ..add(payload)
         ..close();
-      return DecodedDocument(text, needsRewrite: needsRewrite, compressed: payload);
+      return DecodedDocument(
+        text,
+        needsRewrite: needsRewrite,
+        compressed: payload,
+      );
     }
     return DecodedDocument(utf8.decode(payload), needsRewrite: needsRewrite);
   }
@@ -424,7 +469,7 @@ class StorageCodec {
   //                            ciphertext + tag, with additional data
   //                            'OSL' + fingerprint + u32 sequence number;
   //                            otherwise: u32 CRC-32 of ('OSL' + fingerprint +
-//                            u32 sequence number + payload), then payload
+  //                            u32 sequence number + payload), then payload
   //
   // The payload is UTF-8 JSON {"r": reset, "s": {key: value}, "d": [key]}.
   // The fingerprint ties a log to one snapshot: a log whose fingerprint does
@@ -434,16 +479,21 @@ class StorageCodec {
 
   /// First 16 bytes of the SHA-256 of a snapshot file.
   static Future<Uint8List> fingerprintOf(List<int> snapshotBytes) async =>
-      Uint8List.sublistView(await Hash.sha256.digestBytes(snapshotBytes), 0, 16);
+      Uint8List.sublistView(
+        await Hash.sha256.digestBytes(snapshotBytes),
+        0,
+        16,
+      );
 
   bool get _logEncrypted => config.encrypted;
 
-  Uint8List logHeader(Uint8List fingerprint) => (BytesBuilder(copy: false)
-        ..add(_logMagic)
-        ..addByte(_logVersion)
-        ..addByte(_logEncrypted ? _flagEncrypted : 0)
-        ..add(fingerprint))
-      .takeBytes();
+  Uint8List logHeader(Uint8List fingerprint) =>
+      (BytesBuilder(copy: false)
+            ..add(_logMagic)
+            ..addByte(_logVersion)
+            ..addByte(_logEncrypted ? _flagEncrypted : 0)
+            ..add(fingerprint))
+          .takeBytes();
 
   /// The fingerprint in a log header, or null if [bytes] do not start with a
   /// valid header for this container's encryption.
@@ -460,7 +510,11 @@ class StorageCodec {
   /// One record, length prefix included. Built as bytes throughout: a
   /// `List<int>` takes 8 bytes per element, so spreading a 15 MB record into
   /// one used to cost about 500 MB.
-  Future<Uint8List> encodeLogRecord(String payload, Uint8List fingerprint, int seq) async {
+  Future<Uint8List> encodeLogRecord(
+    String payload,
+    Uint8List fingerprint,
+    int seq,
+  ) async {
     final plain = utf8.encode(payload);
     final List<int> check;
     final List<int> data;
@@ -470,7 +524,11 @@ class StorageCodec {
       final nonce = Uint8List(_nonceLength);
       fillRandomBytes(nonce);
       check = nonce;
-      data = await key.encryptBytes(plain, nonce, additionalData: _logAad(fingerprint, seq));
+      data = await key.encryptBytes(
+        plain,
+        nonce,
+        additionalData: _logAad(fingerprint, seq),
+      );
     } else {
       check = _u32(crc32(plain, crc32(_logAad(fingerprint, seq))));
       data = plain;
@@ -484,7 +542,11 @@ class StorageCodec {
 
   /// The payload of a record body, or null if it fails its check (torn
   /// write, corruption, tampering, or wrong key).
-  Future<String?> decodeLogRecord(Uint8List body, Uint8List fingerprint, int seq) async {
+  Future<String?> decodeLogRecord(
+    Uint8List body,
+    Uint8List fingerprint,
+    int seq,
+  ) async {
     try {
       if (_logEncrypted) {
         final key = _snapshotKey;
@@ -508,8 +570,11 @@ class StorageCodec {
     }
   }
 
-  static List<int> _logAad(Uint8List fingerprint, int seq) =>
-      [..._logMagic, ...fingerprint, ..._u32(seq)];
+  static List<int> _logAad(Uint8List fingerprint, int seq) => [
+    ..._logMagic,
+    ...fingerprint,
+    ..._u32(seq),
+  ];
 
   List<int>? _derivedLegacyKey;
 
@@ -527,13 +592,16 @@ class StorageCodec {
   // envelope (AES-128-CTR + HMAC-SHA256) or the plain container.
   Future<String> _decodeLegacy(String content) async {
     final payload = json.decode(content);
-    final isEnvelope = payload is Map &&
+    final isEnvelope =
+        payload is Map &&
         payload.containsKey(config.cipherTextField) &&
         payload.containsKey(config.macField) &&
         payload.containsKey(config.nonceField);
 
     if (!isEnvelope) {
-      if (payload is! Map) throw const FormatException('container is not a JSON object');
+      if (payload is! Map) {
+        throw const FormatException('container is not a JSON object');
+      }
       if (config.encrypted && !config.migrateUnencrypted) {
         throw StorageRejectedException('file is not encrypted');
       }
@@ -548,10 +616,16 @@ class StorageCodec {
     if (nonce is! String || mac is! String || cipherText is! String) {
       throw StorageRejectedException('malformed envelope');
     }
-    final box = legacy.SecretBox(hexDecode(cipherText),
-        nonce: hexDecode(nonce), mac: legacy.Mac(hexDecode(mac)));
+    final box = legacy.SecretBox(
+      hexDecode(cipherText),
+      nonce: hexDecode(nonce),
+      mac: legacy.Mac(hexDecode(mac)),
+    );
     try {
-      return await _legacyAlgorithm().decryptString(box, secretKey: legacy.SecretKey(key));
+      return await _legacyAlgorithm().decryptString(
+        box,
+        secretKey: legacy.SecretKey(key),
+      );
     } on legacy.SecretBoxAuthenticationError {
       throw StorageRejectedException('wrong password or tampered file');
     }
@@ -564,21 +638,27 @@ legacy.AesCtr _legacyAlgorithm() =>
 /// The 1.x AES-128 key: PBKDF2-HMAC-SHA256, 1000 iterations, the reversed
 /// password as salt.
 Future<List<int>> deriveLegacyKey(String password) async {
-  final key = await legacy.Pbkdf2(
-    macAlgorithm: legacy.Hmac.sha256(),
-    iterations: 1000,
-    bits: 128,
-  ).deriveKeyFromPassword(
-    password: password,
-    nonce: password.runes.toList().reversed.toList(),
-  );
+  final key =
+      await legacy.Pbkdf2(
+        macAlgorithm: legacy.Hmac.sha256(),
+        iterations: 1000,
+        bits: 128,
+      ).deriveKeyFromPassword(
+        password: password,
+        nonce: password.runes.toList().reversed.toList(),
+      );
   return key.extractBytes();
 }
 
 /// Writes a 1.x hex envelope. Only used to test reading old files.
-Future<String> encodeLegacyDocument(List<int> keyBytes, String plaintext) async {
-  final box = await _legacyAlgorithm()
-      .encryptString(plaintext, secretKey: legacy.SecretKey(keyBytes));
+Future<String> encodeLegacyDocument(
+  List<int> keyBytes,
+  String plaintext,
+) async {
+  final box = await _legacyAlgorithm().encryptString(
+    plaintext,
+    secretKey: legacy.SecretKey(keyBytes),
+  );
   return json.encode({
     'nonce': hexEncode(box.nonce),
     'mac': hexEncode(box.mac.bytes),
@@ -635,7 +715,9 @@ Map<String, String> splitDocument(String text) {
       }
       final keyEnd = _stringEnd(text, i);
       final raw = text.substring(i + 1, keyEnd - 1);
-      final key = raw.contains(r'\') ? json.decode(text.substring(i, keyEnd)) as String : raw;
+      final key = raw.contains(r'\')
+          ? json.decode(text.substring(i, keyEnd)) as String
+          : raw;
       i = _skipSpace(text, keyEnd);
       if (i >= text.length || text.codeUnitAt(i) != _colon) {
         throw FormatException('expected ":"', text, i);
@@ -663,7 +745,10 @@ Map<String, String> splitDocument(String text) {
 }
 
 const int _quote = 0x22, _backslash = 0x5C, _comma = 0x2C, _colon = 0x3A;
-const int _openBrace = 0x7B, _closeBrace = 0x7D, _openBracket = 0x5B, _closeBracket = 0x5D;
+const int _openBrace = 0x7B,
+    _closeBrace = 0x7D,
+    _openBracket = 0x5B,
+    _closeBracket = 0x5D;
 
 bool _isSpace(int c) => c == 0x20 || c == 0x0A || c == 0x0D || c == 0x09;
 
@@ -712,7 +797,9 @@ int _valueEnd(String s, int i) {
   final start = i;
   while (i < s.length) {
     final c = s.codeUnitAt(i);
-    if (c == _comma || c == _closeBrace || c == _closeBracket || _isSpace(c)) break;
+    if (c == _comma || c == _closeBrace || c == _closeBracket || _isSpace(c)) {
+      break;
+    }
     i++;
   }
   if (i == start) throw FormatException('expected a value', s, i);
@@ -740,15 +827,24 @@ int _hexNibble(int c) {
 }
 
 Uint8List hexDecode(String hex) {
-  if (hex.length.isOdd) throw FormatException('Odd-length hex string', hex.length);
+  if (hex.length.isOdd) {
+    throw FormatException('Odd-length hex string', hex.length);
+  }
   final out = Uint8List(hex.length ~/ 2);
   for (var i = 0; i < out.length; i++) {
-    out[i] = (_hexNibble(hex.codeUnitAt(2 * i)) << 4) | _hexNibble(hex.codeUnitAt(2 * i + 1));
+    out[i] =
+        (_hexNibble(hex.codeUnitAt(2 * i)) << 4) |
+        _hexNibble(hex.codeUnitAt(2 * i + 1));
   }
   return out;
 }
 
-List<int> _u32(int v) => [(v >> 24) & 0xff, (v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff];
+List<int> _u32(int v) => [
+  (v >> 24) & 0xff,
+  (v >> 16) & 0xff,
+  (v >> 8) & 0xff,
+  v & 0xff,
+];
 
 bool _sameBytes(List<int> a, List<int> b) {
   if (a.length != b.length) return false;
@@ -764,7 +860,9 @@ class _Reader {
   int offset = 0;
 
   void _need(int n) {
-    if (offset + n > _bytes.length) throw const FormatException('truncated file');
+    if (offset + n > _bytes.length) {
+      throw const FormatException('truncated file');
+    }
   }
 
   void skip(int n) {
@@ -779,7 +877,8 @@ class _Reader {
 
   int u32() {
     _need(4);
-    final v = (_bytes[offset] << 24) |
+    final v =
+        (_bytes[offset] << 24) |
         (_bytes[offset + 1] << 16) |
         (_bytes[offset + 2] << 8) |
         _bytes[offset + 3];
@@ -789,7 +888,9 @@ class _Reader {
 
   Uint8List bytes(int n) {
     _need(n);
-    final out = Uint8List.fromList(Uint8List.sublistView(_bytes, offset, offset + n));
+    final out = Uint8List.fromList(
+      Uint8List.sublistView(_bytes, offset, offset + n),
+    );
     offset += n;
     return out;
   }
@@ -822,4 +923,6 @@ int crc32(List<int> bytes, [int crc = 0]) {
 
 /// Whether [bytes], a file in the current format, is encrypted.
 bool isEncryptedFile(List<int> bytes) =>
-    isCurrentFormat(bytes) && bytes.length > 4 && bytes[4] & _flagEncrypted != 0;
+    isCurrentFormat(bytes) &&
+    bytes.length > 4 &&
+    bytes[4] & _flagEncrypted != 0;
