@@ -10,6 +10,8 @@ import 'package:orca_secure_storage/src/codec.dart';
 import 'package:orca_secure_storage/src/storage/web_platform.dart';
 import 'package:web/web.dart' as web;
 
+import 'utils/broken_gunzip.dart';
+
 // flutter test --platform chrome test/web_storage_test.dart
 // flutter test --platform chrome --wasm test/web_storage_test.dart (Wasm)
 void main() {
@@ -542,6 +544,26 @@ void main() {
       expect(await storedData(), {'a': 1, 'b': 1, 'gone': 1, 'mine': 1});
     });
 
+    test('a save that cannot read the other tab\'s value now does not replace it', () async {
+      final large = {
+        ...await storedData(),
+        for (var i = 0; i < 5000; i++) 'their$i': 'value number $i',
+      };
+      final theirs =
+          'OSS:${base64.encode(await StorageCodec(StorageCodecConfig(keyBytes: key), compressAsync: gzipBytes).encode(json.encode(large)))}';
+      await whileGunzipFails(() async {
+        other().setItem('tabs', theirs);
+        await settle();
+        box.write('mine', 1).ignore();
+        await expectLater(box.flush(), throwsA(anything));
+      });
+      expect(stored('tabs'), theirs);
+      expect(stored('tabs.rejected'), isNull);
+      await box.flush();
+      expect(box.read('their4999'), 'value number 4999');
+      expect(box.read('mine'), 1);
+    });
+
     test('a save waits while another tab holds the lock', () async {
       final release = Completer<void>();
       final held = Completer<void>();
@@ -588,6 +610,48 @@ void main() {
       expect(box.read('a'), 2);
     });
   });
+
+  for (final encrypted in [true, false]) {
+    group(encrypted ? 'encrypted and compressed' : 'compressed only', () {
+      const name = 'interrupted';
+      final key = encrypted ? List<int>.filled(32, 3) : null;
+      final data = {for (var i = 0; i < 5000; i++) 'key$i': 'value number $i'};
+      Future<String> encoded({int cut = 0}) async {
+        final bytes = await StorageCodec(StorageCodecConfig(keyBytes: key), compressAsync: gzipBytes)
+            .encode(json.encode(data));
+        expect(bytes[4] & 1, 1, reason: 'compressed');
+        return 'OSS:${base64.encode(bytes.sublist(0, bytes.length - cut))}';
+      }
+
+      setUp(() => OrcaSecureStorage.deleteContainer(name));
+      tearDown(() => OrcaSecureStorage.deleteContainer(name));
+
+      // Safari, when the page is closed or reloaded while it opens.
+      test('opening it is interrupted: init throws and nothing is replaced', () async {
+        final value = await encoded();
+        web.window.localStorage.setItem(name, value);
+        await whileGunzipFails(() => expectLater(
+            OrcaSecureStorage.init(container: name, encryptionKey: key), throwsA(anything)));
+        expect(stored(name), value);
+        expect(stored('$name.rejected'), isNull);
+
+        await OrcaSecureStorage.init(container: name, encryptionKey: key);
+        final box = OrcaSecureStorage(container: name);
+        expect(box.read('key4999'), 'value number 4999');
+        await box.close();
+      });
+
+      test('damaged: still set aside, and starts empty', () async {
+        final value = await encoded(cut: 50);
+        web.window.localStorage.setItem(name, value);
+        await OrcaSecureStorage.init(container: name, encryptionKey: key);
+        final box = OrcaSecureStorage(container: name);
+        expect(box.getKeys<Iterable<String>>(), isEmpty);
+        expect(stored('$name.rejected'), value);
+        await box.close();
+      });
+    });
+  }
 
   test('a large container is stored compressed, a small one is not', () async {
     final key = List<int>.filled(32, 3);

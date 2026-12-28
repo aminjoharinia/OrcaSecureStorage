@@ -73,6 +73,16 @@ class EncryptedFileWithoutKey extends StorageRejectedException {
   EncryptedFileWithoutKey() : super('file is encrypted but no password or key was given');
 }
 
+/// Whether [error], from reading stored data, says that the data itself cannot
+/// be accepted: a wrong key, tampering or damage. Any other error may be gone
+/// the next time (Safari stops decompressing when the page is being closed),
+/// so the data must be left as it is.
+bool isUnreadable(Object error) =>
+    error is StorageRejectedException ||
+    error is FormatException ||
+    error is TypeError || // JSON of another shape
+    error is RangeError;
+
 /// The plaintext of a decoded file and whether the file should be rewritten
 /// in the current format (it was 1.x, or its encryption differs from config).
 class DecodedDocument {
@@ -372,7 +382,15 @@ class StorageCodec {
       if (gunzip == null) {
         if (decompressAsync case final gunzipAsync?) {
           final bytes = payload is Uint8List ? payload : Uint8List.fromList(payload);
-          return DecodedDocument(utf8.decode(await gunzipAsync(bytes)),
+          final Uint8List plain;
+          try {
+            plain = await gunzipAsync(bytes);
+          } catch (e) {
+            // Decrypting it proved that it is what was stored.
+            if (encrypted) throw StateError('could not decompress the data now ($e)');
+            rethrow;
+          }
+          return DecodedDocument(utf8.decode(plain),
               needsRewrite: needsRewrite, compressed: payload);
         }
         throw StorageRejectedException('compressed file, no decompressor here');

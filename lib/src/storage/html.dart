@@ -236,6 +236,8 @@ class StorageImpl {
       base = last == null ? const {} : await _textsOf(last);
       theirs = stored == null ? const {} : await _textsOf(stored);
     } catch (e) {
+      // The save must not replace what may be readable the next time.
+      if (saving && !isUnreadable(e)) rethrow;
       logError('Can not read what another tab stored in $fileName ($e)');
       // About to be replaced: keep it, as opening the container would.
       if (saving && stored != null) {
@@ -453,6 +455,7 @@ class StorageImpl {
       if (e is StorageRejectedException && !isCurrent) {
         throw LegacyFileRejectedException(fileName, legacyKey, e.message);
       }
+      if (!isUnreadable(e)) rethrow;
       // Keep the unreadable value instead of destroying it, then start empty.
       logError('Can not read box $fileName ($e)');
       if (legacyKey == fileName) {
