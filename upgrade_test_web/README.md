@@ -98,6 +98,19 @@ Safari refuses Flutter's renderer its memory (`new WebAssembly.Memory` in
 `skwasm_heavy.js`) and the app does not start. Firefox takes about five
 minutes, as it slows down the tab that is not in front.
 
+### 2026-12-31, from 2.8.1, before 3.0.0
+
+All four ran at once.
+
+| Browser | New version | Passed | Move | Interrupted |
+|---|---|---|---|---|
+| Chrome 159, Mac | JS | 14 of 14 | 58 (29) | 21 / 19 |
+| Chrome 159, Mac | Wasm | 14 of 14 | 68 (27) | 12 / 28 |
+| Firefox 162, Mac | JS | 14 of 14 | 63 (14) | 25 / 15 |
+| Firefox 162, Mac | Wasm | 14 of 14 | 107 (31) | 25 / 15 |
+
+Safari was not run again; the library code is the same as on 2026-12-28.
+
 Not tested: a real iPhone. In the runs of 2026-12-26, Flutter runs the JS of a Wasm build in Safari unless told otherwise,
 which this test did not do or check at the time. The runs in Safari with Wasm and on
 the Android emulator were made before one check was corrected: for the container named "key"
